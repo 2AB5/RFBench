@@ -1,0 +1,86 @@
+"""Save and restore the whole bench (instruments + settings) as JSON."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..instruments.base import AnalyzerSettings, DeviceAddress
+from .export import save_json
+from .waveforms import WaveformSpec
+
+SESSION_VERSION = 1
+
+
+@dataclass
+class AnalyzerEntry:
+    address: DeviceAddress
+    settings: AnalyzerSettings = field(default_factory=AnalyzerSettings)
+    trace_mode: str = "clear_write"
+    average_count: int = 10
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"address": str(self.address), "settings": self.settings.to_dict(),
+                "trace_mode": self.trace_mode, "average_count": self.average_count}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "AnalyzerEntry":
+        return cls(DeviceAddress.parse(d["address"]), AnalyzerSettings.from_dict(d.get("settings", {})),
+                   d.get("trace_mode", "clear_write"), int(d.get("average_count", 10)))
+
+
+@dataclass
+class GeneratorEntry:
+    address: DeviceAddress
+    frequency_hz: float = 1.0e9
+    level_dbm: float = -30.0
+    #: "peak" (|IQ| = 1 power, the instrument's native meaning) or "average".
+    level_reference: str = "peak"
+    #: None = CW.
+    waveform: WaveformSpec | None = None
+    #: Sweep panel settings (restored, never started automatically).
+    sweep: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"address": str(self.address), "frequency_hz": self.frequency_hz,
+                "level_dbm": self.level_dbm, "level_reference": self.level_reference,
+                "waveform": self.waveform.to_dict() if self.waveform else None, "sweep": self.sweep}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "GeneratorEntry":
+        wf = d.get("waveform")
+        return cls(DeviceAddress.parse(d["address"]), float(d.get("frequency_hz", 1e9)),
+                   float(d.get("level_dbm", -30)), d.get("level_reference", "peak"),
+                   WaveformSpec.from_dict(wf) if wf else None, d.get("sweep"))
+
+
+@dataclass
+class Session:
+    """Instruments and their settings. RF output state is deliberately not saved:
+    loading a session never switches a generator on."""
+
+    analyzers: list[AnalyzerEntry] = field(default_factory=list)
+    generators: list[GeneratorEntry] = field(default_factory=list)
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"version": SESSION_VERSION, "app": "rfbench", "notes": self.notes,
+                "analyzers": [a.to_dict() for a in self.analyzers],
+                "generators": [g.to_dict() for g in self.generators]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Session":
+        version = int(d.get("version", 0))
+        if version > SESSION_VERSION:
+            raise ValueError(f"session file version {version} is newer than this app ({SESSION_VERSION})")
+        return cls([AnalyzerEntry.from_dict(a) for a in d.get("analyzers", [])],
+                   [GeneratorEntry.from_dict(g) for g in d.get("generators", [])], d.get("notes", ""))
+
+    def save(self, path: str | Path) -> Path:
+        return save_json(self.to_dict(), path)
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Session":
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
