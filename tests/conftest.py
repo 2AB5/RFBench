@@ -1,0 +1,26 @@
+import os
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture(autouse=True)
+def _clean_sim_bench():
+    from rfbench.instruments.sim import BENCH
+    BENCH.clear()
+    yield
+    BENCH.clear()
+
+
+def _gh_escape(text: str) -> str:
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def pytest_runtest_logreport(report):
+    """On GitHub Actions, turn each test failure into an annotation (visible without logs)."""
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not report.failed:
+        return
+    path, line, _ = report.location
+    detail = str(report.longrepr)[-1500:]
+    print(f"\n::error file={path},line={(line or 0) + 1},title={_gh_escape(report.nodeid)}::{_gh_escape(detail)}")

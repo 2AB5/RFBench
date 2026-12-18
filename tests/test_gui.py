@@ -1,0 +1,240 @@
+"""Headless GUI run with simulated instruments (skipped if Qt cannot start)."""
+
+import asyncio
+import os
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pyqtgraph")
+qasync = pytest.importorskip("qasync")
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QApplication
+    QCoreApplication.setOrganizationName("RFBenchTests")
+    QCoreApplication.setApplicationName("RFBenchTests")
+    try:
+        app = QApplication.instance() or QApplication([])
+    except Exception as exc:  # pragma: no cover
+        pytest.skip(f"Qt unavailable: {exc}")
+    app.setQuitOnLastWindowClosed(False)  # closing the test window must not stop the loop
+    return app
+
+
+def run_in_qt(app, coro_factory, timeout=60):
+    loop = qasync.QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    result = {}
+
+    async def wrapper():
+        try:
+            result["value"] = await asyncio.wait_for(coro_factory(), timeout)
+        except BaseException as exc:  # noqa: BLE001
+            result["error"] = exc
+        finally:
+            loop.call_soon(loop.stop)
+
+    asyncio.ensure_future(wrapper())
+    with loop:
+        loop.run_forever()
+    asyncio.set_event_loop(None)
+    if "error" in result:
+        raise result["error"]
+    return result.get("value")
+
+
+def test_full_workflow(qapp, tmp_path):
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        _, sa = await win.connect_instrument("sim-analyzer:SA1")
+        sg_ctl, sg = await win.connect_instrument("sim-generator:SG1")
+        sg.ed_freq.setValue(433.92e6, emit=True)
+        sg.btn_rf.setChecked(True)
+        await asyncio.sleep(0.3)
+        assert sg_ctl.driver.state.rf_on
+        sa._set_freq(center=433.92e6, span=5e6)
+        await asyncio.sleep(0.5)
+        sa.start()
+        await asyncio.sleep(0.8)
+        sa.peak_search()
+        (f, level), = sa.marker_values()
+        assert f == pytest.approx(433.92e6, abs=5e3) and level == pytest.approx(-30, abs=1.0)
+        sg.cb_kind.setCurrentIndex(sg.cb_kind.findData("fsk"))
+        sg._on_load()
+        await asyncio.sleep(0.8)
+        assert sg_ctl.driver.state.mode == "iq"
+        assert sa.export_csv(str(tmp_path / "t.csv")).exists()
+        assert sa.export_image(str(tmp_path / "t.jpg")).exists()
+        session = win.current_session()
+        sa.stop()
+        win.rf_off_all()
+        await asyncio.sleep(0.3)
+        assert not sg_ctl.driver.state.rf_on
+        await win.disconnect_all()
+        await win.load_session(session)
+        assert len(win.analyzers) == 1 and len(win.generators) == 1
+        ctl, _ = next(iter(win.generators.values()))
+        assert ctl.driver.state.rf_on is False and ctl.driver.state.mode == "iq"
+        win.close()
+
+    run_in_qt(qapp, scenario)
+    assert errors == []
+
+
+def test_generator_sweep_panel(qapp, tmp_path):
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        sa_ctl, sa = await win.connect_instrument("sim-analyzer:SA1")
+        sg_ctl, sg = await win.connect_instrument("sim-generator:SG1")
+        panel = sg.sweep
+        sg.tabs.setCurrentIndex(1)
+
+        # 1) List sweep at 30 ms per step, repeated twice; RF is switched on by Start.
+        panel.cb_mode.setCurrentIndex(panel.cb_mode.findData("list"))
+        panel.ed_list.setPlainText("915M\n920M, -25\n925M, -20, 60ms")
+        panel.sp_dwell.setValue(30)
+        panel.sp_repeat.setValue(2)
+        panel.start()
+        await asyncio.sleep(0.05)
+        assert panel.is_running and not sg.ed_freq.isEnabled()
+        for _ in range(100):
+            if not panel.is_running:
+                break
+            await asyncio.sleep(0.05)
+        assert panel.result.completed and len(panel.result.records) == 6
+        assert sg_ctl.driver.state.rf_on and sg.ed_freq.isEnabled()
+        assert sg_ctl.driver.state.frequency_hz == pytest.approx(925e6)
+
+        # 2) Frequency sweep measured by the analyzer.
+        panel.cb_mode.setCurrentIndex(panel.cb_mode.findData("frequency"))
+        panel.ed_start.setValue(100e6, emit=True)
+        panel.ed_stop.setValue(500e6, emit=True)
+        panel.sp_points.setValue(5)
+        panel.sp_f_level.setValue(-30)
+        panel.sp_repeat.setValue(1)
+        panel.sp_dwell.setValue(10)
+        panel._refresh_analyzers()
+        panel.chk_measure.setChecked(True)
+        panel.start()
+        for _ in range(200):
+            if not panel.is_running:
+                break
+            await asyncio.sleep(0.05)
+        recs = panel.result.records
+        assert [round(r.frequency_hz / 1e6) for r in recs] == [100, 200, 300, 400, 500]
+        assert all(abs(r.measured_dbm + 30) < 1 for r in recs)
+        assert panel.export_to(tmp_path / "sweep.csv").exists()
+        assert sa.last_trace is not None  # analyzer tab showed the step traces
+
+        # 3) Continuous sweep: F12 (RF off all) stops it.
+        panel.chk_measure.setChecked(False)
+        panel.sp_repeat.setValue(0)
+        panel.start()
+        await asyncio.sleep(0.2)
+        assert panel.is_running
+        shot = win.grab().toImage()  # save while Qt is running (pixmaps are invalid afterwards)
+        shot.save(str(tmp_path / "sweep_window.png"))
+        if os.environ.get("RFBENCH_SCREENSHOT_DIR"):
+            shot.save(os.path.join(os.environ["RFBENCH_SCREENSHOT_DIR"], "sweep_window.png"))
+        win.rf_off_all()
+        for _ in range(40):
+            if not panel.is_running:
+                break
+            await asyncio.sleep(0.05)
+        assert not panel.is_running and panel.result.stopped
+        await asyncio.sleep(0.2)
+        assert not sg_ctl.driver.state.rf_on
+
+        # 4) Sweep settings survive a session save/load.
+        session = win.current_session()
+        assert session.generators[0].sweep["mode"] == "frequency"
+        await win.disconnect_all()
+        await win.load_session(session)
+        _, view = next(iter(win.generators.values()))
+        assert view.sweep.cb_mode.currentData() == "frequency" and not view.sweep.is_running
+        win.close()
+
+    run_in_qt(qapp, scenario)
+    assert errors == []
+
+
+def test_pulse_tab_recording_and_sequence(qapp, tmp_path):
+    from rfbench.core import iqfile
+    from rfbench.gui.main_window import MainWindow
+    from rfbench.gui.sequence_view import save_pdf
+
+    async def scenario():
+        win = MainWindow()
+        win.show()
+        _, sa = await win.connect_instrument("sim-analyzer:SA7")
+        blx_ctl, _ = await win.connect_instrument("sim-blx:BLX7")
+        sg_ctl, sg = await win.connect_instrument("sim-generator:SG7")
+        await blx_ctl.set_frequency(1e9)
+        await blx_ctl.set_level(-20)
+        await blx_ctl.set_pulse(10e-6, 100e-6, True)
+        await blx_ctl.set_rf(True)
+        # Spectrum extras: waterfall, limit line, harmonics, delta markers.
+        win.select(str(sa.ctl.address))
+        sa.chk_waterfall.setChecked(True)
+        sa._set_freq(center=1e9, span=2e6)
+        await asyncio.sleep(0.4)
+        sa.single()
+        await asyncio.sleep(0.6)
+        sa.cb_limit.setCurrentIndex(1)
+        sa.ed_limit.setPlainText("-30")
+        assert sa.lbl_limit.text().startswith("PASS")
+        sa.ed_limit.setPlainText("-60")
+        assert sa.lbl_limit.text().startswith("FAIL")
+        sa.cb_measure.setCurrentIndex(2)
+        assert "H1" in sa.lbl_chpow.text()
+        # Time / pulse tab.
+        sa.tabs.setCurrentIndex(1)
+        tv = sa.time_view
+        tv.follow_generator()
+        tv.capture_once()
+        for _ in range(50):
+            await asyncio.sleep(0.1)
+            if tv.report is not None:
+                break
+        assert tv.report.duty_cycle == pytest.approx(0.1, rel=0.05)
+        assert tv.compare["duty"].text() == "10.00 %"
+        meta = iqfile.save_sigmf(tv.capture, tmp_path / "cap")
+        # Replay the recording on the vector generator.
+        sg.cb_kind.setCurrentIndex(sg.cb_kind.findData("file"))
+        sg.ed_file.setText(str(meta))
+        sg._set_file(str(meta))
+        sg._on_load()
+        await asyncio.sleep(1.0)
+        assert sg_ctl.driver.state.mode == "iq" and sg_ctl.driver.state.waveform_name == "cap.sigmf-meta"
+        assert win.current_session().generators  # a file waveform is saved in sessions
+        # Test sequence page.
+        win.select("__sequence__")
+        sv = win.sequence_view
+        sv.refresh_instruments()
+        sv.cb_sg.setCurrentIndex(sv.cb_sg.findText(blx_ctl.title))
+        sv.run()
+        for _ in range(200):
+            await asyncio.sleep(0.1)
+            if sv.result is not None:
+                break
+        assert sv.result.verdict == "PASS", [(r.name, r.value_text(), r.detail) for r in sv.result.checks]
+        assert not blx_ctl.driver.state.rf_on
+        assert save_pdf(sv.result, tmp_path / "r.pdf").stat().st_size > 5000
+        win.close()
+
+    run_in_qt(qapp, scenario, timeout=90)
