@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=RF Bench
+Comment=Control Signal Hound and Vaunix instruments
+Exec=@BIN@/rfbench
+Terminal=false
+Categories=Science;Engineering;

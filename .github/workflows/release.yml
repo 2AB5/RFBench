@@ -1,0 +1,213 @@
+name: Release
+
+# Releases are automatic: when a push to main (or the app branch) carries a version
+# (rfbench.__version__) that has no GitHub release yet, every platform is tested, built and
+# self-tested, then tag vX.Y.Z and a release with all packages are created.
+# To release: bump __version__, add docs/releases/vX.Y.Z.md, push.
+# Pushing a tag vX.Y.Z or publishing a release on the website also works (files are attached).
+# "Run workflow" (manual) only builds and keeps the packages as workflow artifacts for 3 days.
+#
+# Packages go straight to a draft release from each build job (release files do not count
+# against the Actions storage quota); the draft is published when every platform passed.
+on:
+  push:
+    tags: ["v*"]
+    branches: ["main"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  actions: write   # to delete old workflow artifacts
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      draft: ${{ steps.plan.outputs.draft }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Free Actions storage (old artifacts)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/artifacts" --paginate -q '.artifacts[].id' |
+            while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true; done
+      - name: Decide what to publish
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/rfbench/__init__.py)
+          tag=""; draft=""
+          case "${{ github.event_name }}" in
+            push)
+              if [[ "${{ github.ref }}" == refs/tags/* ]]; then tag="${{ github.ref_name }}"; else tag="v$version"; fi ;;
+            release) tag="${{ github.ref_name }}" ;;
+          esac
+          if [ -n "$tag" ] && [ "${{ github.event_name }}" = "push" ]; then
+            if gh release view "$tag" >/dev/null 2>&1; then
+              if [ "$(gh release view "$tag" --json isDraft -q .isDraft)" = "true" ]; then
+                draft=1   # left over from a failed run: reuse it
+              else
+                echo "Release $tag already exists; bump __version__ to publish a new one."; tag=""
+              fi
+            else
+              notes="docs/releases/$tag.md"; [ -f "$notes" ] || notes="docs/releases/TEMPLATE.md"
+              pre=""; [[ "$tag" == v0.* || "$tag" == *-* ]] && pre="--prerelease"
+              gh release create "$tag" --draft --target "${{ github.sha }}" --title "RF Bench $tag" --notes-file "$notes" $pre
+              draft=1
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+          echo "version $version -> tag '${tag}' draft '${draft}'"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, platform: win64, ext: zip }
+          - { os: ubuntu-22.04, platform: linux-x86_64, ext: tar.gz }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, ext: tar.gz }   # Raspberry Pi 4/5 (64-bit OS)
+          - { os: macos-15, platform: macos-arm64, ext: zip }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      QT_QPA_PLATFORM: offscreen
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: packaging/requirements-build.txt
+
+      - name: Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3
+
+      - name: Install pinned packages
+        shell: bash
+        run: |
+          set -o pipefail
+          { python -m pip install --upgrade pip &&
+            python -m pip install -r packaging/requirements-build.txt &&
+            python -m pip install -e . --no-deps &&
+            python -c "import pytest, PySide6, pyqtgraph, qasync, numpy, matplotlib; print('imports ok', PySide6.__version__)"
+          } 2>&1 | tee install.log
+      - name: Report install output
+        if: failure()
+        shell: bash
+        run: python .github/annotate_log.py install.log "pip install (${{ matrix.platform }})"
+
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          version=$(python -c "import rfbench; print(rfbench.__version__)")
+          [ "v$version" = "${{ github.ref_name }}" ] || { echo "Tag ${{ github.ref_name }} != $version"; exit 1; }
+
+      - name: Full test suite
+        shell: bash
+        run: python -m pytest -q -p no:cacheprovider -s --tb=short -rf 2>&1 | tee pytest.log; exit ${PIPESTATUS[0]}
+      - name: Report test output
+        if: failure()
+        shell: bash
+        run: python .github/annotate_log.py pytest.log "pytest output (${{ matrix.platform }})"
+
+      - name: Build (PyInstaller)
+        run: python -m PyInstaller packaging/rfbench.spec --noconfirm --clean
+
+      - name: Self-test the built app (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/selftest.json"
+          # Python reports the full Windows exit status (e.g. 0xC0000005), which bash truncates.
+          python .github/run_selftest.py dist/RFBench/RFBench.exe "$report"
+      - name: Self-test the built app (Linux / macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          exe=dist/RFBench/RFBench
+          [ "$RUNNER_OS" = "macOS" ] && exe=dist/RFBench.app/Contents/MacOS/RFBench
+          "$exe" --self-test "$RUNNER_TEMP/selftest.json"; rc=$?
+          cat "$RUNNER_TEMP/selftest.json"; exit $rc
+      - name: Report self-test
+        if: failure()
+        shell: bash
+        run: |
+          [ -f "$RUNNER_TEMP/selftest.json" ] && python .github/annotate_log.py "$RUNNER_TEMP/selftest.json" "self-test (${{ matrix.platform }})" || true
+
+      - name: Package
+        id: package
+        shell: bash
+        run: |
+          version=$(python -c "import rfbench; print(rfbench.__version__)")
+          name="RFBench-$version-${{ matrix.platform }}"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            mkdir -p stage && cp -R dist/RFBench.app stage/ && cp packaging/README-MAC.txt stage/README.txt
+            (cd stage && ditto -c -k --sequesterRsrc . "../$name.zip")
+            out="$name.zip"
+          else
+            mkdir -p dist/RFBench/sdk
+            cp sdk/README.md dist/RFBench/sdk/README.md
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              cp packaging/README-WINDOWS.txt dist/RFBench/README.txt
+              (cd dist && 7z a -tzip "../$name.zip" RFBench >/dev/null)
+              out="$name.zip"
+            else
+              cp packaging/README-LINUX.txt dist/RFBench/README.txt
+              cp -r packaging/linux dist/RFBench/linux-setup
+              tar -C dist -czf "$name.tar.gz" RFBench
+              out="$name.tar.gz"
+            fi
+          fi
+          python -c "import hashlib,sys; p=sys.argv[1]; print(hashlib.sha256(open(p,'rb').read()).hexdigest() + '  ' + p)" "$out" > "$out.sha256"
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Upload to the release
+        if: needs.prepare.outputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ needs.prepare.outputs.tag }}" "${{ steps.package.outputs.file }}" "${{ steps.package.outputs.file }}.sha256" --clobber
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: ${{ matrix.platform }}
+          retention-days: 3
+          path: |
+            ${{ steps.package.outputs.file }}
+            ${{ steps.package.outputs.file }}.sha256
+
+  publish:
+    needs: [prepare, build]
+    if: ${{ always() && needs.prepare.outputs.draft == '1' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ needs.prepare.outputs.tag }}"
+          gh release view "$tag" --repo "${{ github.repository }}" --json assets -q '.assets[].name'
+          if [ "${{ needs.build.result }}" != "success" ]; then
+            echo "::error::Not every platform built and passed its self-test: $tag stays a draft (re-run the failed jobs to finish it)."
+            exit 1
+          fi
+          gh release edit "$tag" --repo "${{ github.repository }}" --draft=false

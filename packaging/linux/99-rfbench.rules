@@ -1,0 +1,10 @@
+# USB access without root for RF Bench instruments.
+# Installed by packaging/linux/install_udev_rules.sh to /etc/udev/rules.d/
+#
+# Signal Hound (BB60C/D, SM200/SM435, VSG60A)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="2817", MODE="0666", TAG+="uaccess"
+# Signal Hound BB60A (FTDI based)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6010", MODE="0666", TAG+="uaccess"
+# Vaunix Lab Brick (LMS / BLX / LSG / LDA)
+SUBSYSTEM=="usb", ATTRS{idVendor}=="041f", MODE="0666", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="041f", MODE="0666", TAG+="uaccess"

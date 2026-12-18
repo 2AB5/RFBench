@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]   # tags are handled by release.yml
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-15]
+        python: ["3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: packaging/requirements-build.txt
+      - name: Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 libdbus-1-3
+      - name: Install pinned packages
+        shell: bash
+        run: |
+          set -o pipefail
+          { python -m pip install --upgrade pip &&
+            python -m pip install -r packaging/requirements-build.txt &&
+            python -m pip install -e . --no-deps &&
+            python -c "import pytest, PySide6, pyqtgraph, qasync, numpy, matplotlib; print('imports ok', PySide6.__version__)"
+          } 2>&1 | tee install.log
+      - name: Report install output
+        if: failure()
+        shell: bash
+        run: python .github/annotate_log.py install.log "pip install (${{ matrix.os }} py${{ matrix.python }})"
+      - name: Tests
+        shell: bash
+        run: python -m pytest -q -p no:cacheprovider -s --tb=short -rf 2>&1 | tee pytest.log; exit ${PIPESTATUS[0]}
+      - name: Report test output
+        if: failure()
+        shell: bash
+        run: python .github/annotate_log.py pytest.log "pytest output (${{ matrix.os }} py${{ matrix.python }})"
+      - name: Example scripts (simulated instruments)
+        shell: bash
+        working-directory: examples
+        run: |
+          python 01_sweep_and_save.py --sim
+          python 02_generator_cw.py --sim --steps 2 --dwell 0.1
+          python 03_modulated_signals.py --sim --dwell 0.05
+          python 04_frequency_response.py --sim --points 5
+          python 05_two_analyzers.py --sim
+          python 06_generator_sweep.py --sim --measure sim-analyzer --points 4 --dwell 0.02

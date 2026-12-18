@@ -1,0 +1,15 @@
+[Unit]
+Description=RF Bench instrument server (shares attached instruments on the lab network)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@BIN@/rfbench-server
+Restart=on-failure
+RestartSec=3
+# The server switches all generators to RF off when it stops.
+KillSignal=SIGINT
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target
