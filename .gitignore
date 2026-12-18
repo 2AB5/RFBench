@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Vendor SDK binaries: copy them into sdk/ locally (see sdk/README.md), never commit them
+sdk/*
+!sdk/README.md
+*.dll
+*.so
+*.so.*
+*.dylib
+
+# Output from the app and examples
+output/
+*.log
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

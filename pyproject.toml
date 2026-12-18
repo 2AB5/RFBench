@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rfbench"
+version = "0.5.0"
+description = "Desktop control of Signal Hound BB60D / SM435B spectrum analyzers and VSG60A signal generators"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "Proprietary" }
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+    # Vaunix BLX / LMS wrapper (github.com/2AB5/py-vaunix), pinned to a tested commit.
+    "py-vaunix @ git+https://github.com/2AB5/py-vaunix@c57f29a67ffb9af28cd6936173c62a22694b7f61",
+]
+
+[project.optional-dependencies]
+gui = [
+    # 6.12.0 has a reference-counting crash (seen with Python 3.11); 6.9.x is tested.
+    "PySide6>=6.8,<6.12",
+    "pyqtgraph>=0.13.7",
+    "qasync>=0.27",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pefile>=2023.2.7",
+]
+build = [
+    "pyinstaller>=6.6",
+]
+
+[project.scripts]
+rfbench-cli = "rfbench.cli:main"
+rfbench-server = "rfbench.remote.server:main"
+
+[project.gui-scripts]
+rfbench = "rfbench.gui.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

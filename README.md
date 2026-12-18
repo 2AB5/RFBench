@@ -1,1 +1,99 @@
 # RFBench
+
+Desktop app and Python API for RF bench instruments: Signal Hound spectrum analyzers and
+vector signal generators, and Vaunix Lab Brick signal generators. Windows, Linux
+(x86-64, Raspberry Pi) and macOS.
+
+| Instrument | Type | Connection |
+|---|---|---|
+| Signal Hound BB60D / BB60C | Spectrum analyzer, 9 kHz - 6.4 GHz | USB 3.0 |
+| Signal Hound SM435B / SM200 (SM435C, SM200C over 10GbE) | Spectrum analyzer, up to 43.5 GHz | USB 3.0, Ethernet |
+| Signal Hound VSG60A | Vector signal generator, 30 MHz - 6 GHz | USB 3.0 |
+| Vaunix BLX / LMS (e.g. BLX-403-20) | CW / pulsed signal generator | USB, Ethernet |
+
+Simulated instruments are included, so everything can be tried without hardware.
+
+## Features
+
+- Spectrum: markers and delta markers, peak search, channel power, occupied bandwidth,
+  harmonics, limit lines, trace averaging and hold, waterfall.
+- Time / pulse (IQ capture): pulse width, PRI, duty cycle, rise/fall time, overshoot, droop,
+  ripple, frequency offset, chirp and phase-code detection (IEEE 181), gated power.
+- Generators: CW, AM, FM, FSK, PSK, QAM, chirp, multitone, noise, IQ file playback (SigMF,
+  WAV, CSV, NumPy); pulse modulation; frequency / level sweeps and lists, measured by an
+  analyzer at each step.
+- Test sequences with pass/fail limits and HTML / PDF / CSV reports.
+- Pulse calculator: expected spectrum peak and zero-span power for a pulsed carrier.
+- Remote bench: run `rfbench-server` on the computer the instruments are plugged into
+  (e.g. a Raspberry Pi) and control them from another PC.
+- IQ recording (SigMF) and trace / plot export.
+
+## Download
+
+Packages for Windows, Linux x86-64, Linux arm64 (Raspberry Pi) and macOS are on the
+[Releases](../../releases) page. Each archive has a README with the setup steps.
+
+## Vendor libraries
+
+The vendor libraries are not included. Copy them into the `sdk` folder next to the app
+(see `sdk/README.md`), or point `RFBENCH_SDK_DIR` at their folder.
+
+| Instrument | Library | Source |
+|---|---|---|
+| BB60 | `bb_api.dll` + `ftd2xx.dll` / `libbb_api.so` | Signal Hound SDK |
+| SM | `sm_api.dll` / `libsm_api.so` | Signal Hound SDK |
+| VSG60 | `vsg_api.dll` / `libvsg_api.so` | Signal Hound SDK |
+| Vaunix | `vnx_fmsynth64.dll`, `VNX_Eth_BLX64.dll` / `liblmshid.so`, `libblxsock.so` | Vaunix SDK |
+
+Vaunix control uses [py-vaunix](https://github.com/2AB5/py-vaunix). On Linux, build the
+Vaunix libraries with `packaging/linux/build_vaunix.sh path/to/BLX_SDK.zip`.
+
+## Run from source
+
+Python 3.12 or newer.
+
+```
+pip install -e ".[gui]"
+rfbench                 # desktop app
+rfbench --sim           # with simulated instruments
+rfbench-cli --help      # command line
+rfbench-server --help   # remote bench server
+```
+
+## Python API
+
+```python
+import asyncio
+from rfbench.core import AnalyzerController, GeneratorController
+from rfbench.core.measurements import find_peaks
+
+async def main():
+    async with AnalyzerController.from_address("bb60") as sa, \
+               GeneratorController.from_address("vsg60") as sg:
+        await sg.set_frequency(1e9)
+        await sg.set_level(-20)
+        await sg.set_rf(True)
+        await sa.update(center_hz=1e9, span_hz=1e6, rbw_hz=10e3, ref_level_dbm=0)
+        print(find_peaks(await sa.sweep(), 1)[0])
+
+asyncio.run(main())
+```
+
+More in `examples/`. Use `sim-analyzer` and `sim-generator` as addresses to run them
+without hardware.
+
+## Tests
+
+```
+pip install -e ".[gui,dev]"
+pytest
+```
+
+## Build
+
+```
+pip install -r packaging/requirements-build.txt
+pyinstaller packaging/rfbench.spec
+```
+
+Releases are built and self-tested on GitHub Actions for every platform.
