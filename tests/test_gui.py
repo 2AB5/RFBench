@@ -238,3 +238,57 @@ def test_pulse_tab_recording_and_sequence(qapp, tmp_path):
         win.close()
 
     run_in_qt(qapp, scenario, timeout=90)
+
+
+def test_corrections_and_session_state(qapp, tmp_path):
+    from rfbench.core.corrections import CorrectionTable, Corrections
+    from rfbench.core.session import Session
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        sa_ctl, sa = await win.connect_instrument("sim-analyzer:SA9")
+        sg_ctl, sg = await win.connect_instrument("sim-generator:SG9")
+        sg.ed_freq.setValue(915e6, emit=True)
+        await asyncio.sleep(0.2)
+        # Generator: 10 dB pad to the DUT. The level box stays the DUT level.
+        sg.corr_box.set_corrections(Corrections(10.0))
+        await asyncio.sleep(0.3)
+        assert sg_ctl.driver.state.level_dbm == pytest.approx(sg.sp_level.value() + 10)
+        assert "corr +10.00 dB" in sg.lbl_actual.text()
+        # Analyzer: a loss table; the screen's top follows the correction at the centre.
+        sa._set_freq(center=915e6, span=5e6)
+        await asyncio.sleep(0.4)
+        sa.corr_box.set_corrections(Corrections(0.0, [CorrectionTable("cable", [(900e6, 2.0), (930e6, 4.0)])]))
+        assert sa.display_ref() == pytest.approx(sa.sp_ref.value() + 3.0)
+        assert "corr +3.00 dB" in sa.annot["ref"].text()
+        # View state and pulse are saved.
+        sa.sp_range.setValue(60)
+        sa.cb_limit.setCurrentIndex(sa.cb_limit.findData("upper"))
+        sa.ed_limit.setPlainText("-25")
+        sa.markers[1] = 915.5e6
+        sg.ed_on.setValue(2e-6)
+        sg.ed_period.setValue(20e-6)
+        sg.chk_pulse.setChecked(True)
+        await asyncio.sleep(0.5)
+        path = win.current_session().save(tmp_path / "bench.json")
+        await win.disconnect_all()
+        await win.load_session(Session.load(path))
+        (sa_ctl, sa), = win.analyzers.values()
+        (sg_ctl, sg), = win.generators.values()
+        assert sa_ctl.corrections.at(915e6) == pytest.approx(3.0)
+        assert sa.sp_range.value() == 60 and sa.cb_limit.currentData() == "upper"
+        assert sa.markers[1] == pytest.approx(915.5e6)
+        assert sg_ctl.corrections.at(915e6) == pytest.approx(10.0)
+        st = sg_ctl.driver.state
+        assert st.pulse_enabled and st.pulse_on_s == pytest.approx(2e-6, rel=0.01)
+        assert st.level_dbm == pytest.approx(sg.sp_level.value() + 10)
+        assert not st.rf_on
+        win.close()
+
+    run_in_qt(qapp, scenario)
+    assert errors == []

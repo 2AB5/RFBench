@@ -26,6 +26,7 @@ from ..instruments.base import AnalyzerSettings, Detector, RbwWindow, SweepSpeed
 from . import tasks
 from ..units import format_freq, nice_rbw
 from . import theme
+from .corrections_box import CorrectionsBox
 from .components import Led, Section, button, divider, icon, label, restyle, segmented
 from .time_view import TimeView
 from .waterfall import Waterfall
@@ -188,6 +189,9 @@ class AnalyzerView(QWidget):
         cv.addWidget(self._marker_box())
         cv.addWidget(self._measure_box())
         cv.addWidget(self._limit_box())
+        self.corr_box = CorrectionsBox(self.ctl.corrections, "analyzer", lambda: self.ed_center.value())
+        self.corr_box.changed.connect(self._on_corrections)
+        cv.addWidget(self.corr_box)
         cv.addStretch(1)
         scroll = QScrollArea()
         scroll.setObjectName("Inspector")
@@ -229,7 +233,9 @@ class AnalyzerView(QWidget):
 
     def _update_chips(self, s: AnalyzerSettings) -> None:
         div = self.sp_range.value() / 10 if hasattr(self, "sp_range") else 10
-        self.annot["ref"].setText(f"Ref {s.ref_level_dbm:.1f} dBm   {div:g} dB/div")
+        corr = self.ctl.corrections.at(s.center_hz)
+        extra = f"   corr {corr:+.2f} dB" if self.ctl.corrections.active else ""
+        self.annot["ref"].setText(f"Ref {s.ref_level_dbm + corr:.1f} dBm   {div:g} dB/div{extra}")
         self.annot["bw"].setText(f"RBW {format_freq(s.rbw_hz)}   VBW {format_freq(s.effective_vbw_hz)}")
         self.annot["center"].setText(f"Center {format_freq(s.center_hz, 10)}")
         self.annot["span"].setText(f"Span {format_freq(s.span_hz)}")
@@ -575,15 +581,28 @@ class AnalyzerView(QWidget):
         self.chk_auto_rbw.setChecked(False)
         await self._apply_settings()
 
+    def display_ref(self) -> float:
+        """Top of the screen: the reference level referred to the DUT."""
+        return self.sp_ref.value() + self.ctl.corrections.at(self.ed_center.value())
+
+    def _on_corrections(self) -> None:
+        self.processor.reset()
+        if self.last_raw is not None and not self.btn_run.isChecked():
+            self.last_raw = None  # a held single sweep was taken with the old corrections
+        self._update_y_range()
+        self.status.emit(f"{self.ctl.title}: corrections {self.ctl.corrections.describe()}")
+
     def _update_y_range(self) -> None:
-        ref = self.sp_ref.value()
+        if hasattr(self, "corr_box"):
+            self.corr_box.update_readout()
+        ref = self.display_ref()
         self.plot.setYRange(ref - self.sp_range.value(), ref, padding=0)
         self._update_graticule()
         self.waterfall.set_levels(ref - self.sp_range.value(), ref)
         self._update_chips(self.ctl.settings)
 
     def _update_graticule(self) -> None:
-        ref = self.sp_ref.value()
+        ref = self.display_ref()
         theme.graticule(self.plot, self.ed_start.value(), self.ed_stop.value(), ref - self.sp_range.value(), ref)
 
     def _on_trace_mode(self) -> None:
@@ -660,7 +679,7 @@ class AnalyzerView(QWidget):
             self.plot.setXRange(f[0], f[-1], padding=0)
         self.overload_text.setVisible(raw.overload)
         if raw.overload:
-            self.overload_text.setPos(f[0], self.sp_ref.value())
+            self.overload_text.setPos(f[0], self.display_ref())
         if self.chk_track.isChecked():
             peaks = find_peaks(trace, 1)
             if peaks:
@@ -799,6 +818,55 @@ class AnalyzerView(QWidget):
             lines.append(f"(H{len(hs) + 1}+ outside the span: widen it to {format_freq(self.sp_harm.value() * f0 * 1.05)})")
         self.lbl_chpow.setText("\n".join(lines))
 
+    # ---- session state -----------------------------------------------------------------
+    def view_state(self) -> dict:
+        """Display and analysis settings that are not instrument settings (for sessions)."""
+        tv = self.time_view
+        return {
+            "display_range_db": self.sp_range.value(),
+            "show_min": self.chk_show_min.isChecked(),
+            "waterfall": self.chk_waterfall.isChecked(),
+            "markers": list(self.markers),
+            "marker_delta": self.chk_delta.isChecked(),
+            "measure": self.cb_measure.currentData(),
+            "channel_bw_hz": self.ed_ch_bw.value(),
+            "harmonics": self.sp_harm.value(),
+            "limit": {"mode": self.cb_limit.currentData(), "text": self.ed_limit.toPlainText()},
+            "time": {"center_hz": tv.ed_center.value(), "rate_hz": tv.cb_rate.currentData(),
+                     "length_s": tv.ed_len.value(), "ref_dbm": tv.sp_ref.value()},
+        }
+
+    def restore_view_state(self, d: dict) -> None:
+        if not d:
+            return
+        if "display_range_db" in d:
+            self.sp_range.setValue(int(d["display_range_db"]))
+        self.chk_show_min.setChecked(bool(d.get("show_min", False)))
+        self.chk_waterfall.setChecked(bool(d.get("waterfall", False)))
+        markers = list(d.get("markers") or [])[:4]
+        self.markers = [None if m is None else float(m) for m in markers] + [None] * (4 - len(markers))
+        self.chk_delta.setChecked(bool(d.get("marker_delta", False)))
+        if "channel_bw_hz" in d:
+            self.ed_ch_bw.setValue(float(d["channel_bw_hz"]))
+        if "harmonics" in d:
+            self.sp_harm.setValue(int(d["harmonics"]))
+        self.cb_measure.setCurrentIndex(max(0, self.cb_measure.findData(d.get("measure", ""))))
+        lim = d.get("limit") or {}
+        if "text" in lim:
+            self.ed_limit.setPlainText(lim["text"])
+        self.cb_limit.setCurrentIndex(max(0, self.cb_limit.findData(lim.get("mode", ""))))
+        t = d.get("time") or {}
+        tv = self.time_view
+        if "center_hz" in t:
+            tv.ed_center.setValue(float(t["center_hz"]))
+        if t.get("rate_hz") is not None:
+            tv.cb_rate.setCurrentIndex(max(0, tv.cb_rate.findData(float(t["rate_hz"]))))
+        if "length_s" in t:
+            tv.ed_len.setValue(float(t["length_s"]))
+        if "ref_dbm" in t:
+            tv.sp_ref.setValue(float(t["ref_dbm"]))
+        self._update_markers()
+
     # ---- export ------------------------------------------------------------------------
     def export_csv(self, path: str | None = None) -> Path | None:
         if self.last_trace is None:
@@ -808,7 +876,8 @@ class AnalyzerView(QWidget):
             if not path:
                 return None
         meta = {"settings": self.ctl.settings.to_dict(), "trace_mode": self.processor.mode.value,
-                "markers": [{"freq_hz": f, "level_dbm": l} for f, l in self.marker_values()]}
+                "markers": [{"freq_hz": f, "level_dbm": l} for f, l in self.marker_values()],
+                "corrections": self.ctl.corrections.to_dict() if self.ctl.corrections.active else None}
         extra = {}
         if self.last_raw is not None and self.processor.mode != TraceMode.CLEAR_WRITE:
             extra["raw_dbm"] = self.last_raw.max_dbm
@@ -831,7 +900,7 @@ class AnalyzerView(QWidget):
             notes.append(f"{self.processor.mode.value.replace('_', ' ')} ×{self.processor.count}")
         if self.cb_measure.currentData() and self.lbl_chpow.text() != "—":
             notes.append(self.lbl_chpow.text().replace("\n", " · "))
-        out = export.save_trace_image(self.last_trace, path, ref_level_dbm=self.sp_ref.value(),
+        out = export.save_trace_image(self.last_trace, path, ref_level_dbm=self.display_ref(),
                                       range_db=self.sp_range.value(), markers=self.marker_values(),
                                       notes=notes)
         log.info("Saved %s", out)

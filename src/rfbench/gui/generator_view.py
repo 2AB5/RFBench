@@ -19,6 +19,7 @@ from ..core.controllers import GeneratorController
 from ..core.waveforms import KINDS, LABELS, Waveform, WaveformSpec, build, spectrum_db
 from ..units import format_freq
 from . import tasks, theme
+from .corrections_box import CorrectionsBox
 from .components import (
     Led, Readout, Section, TimeEdit, button, format_seconds, label, restyle,
 )
@@ -200,6 +201,9 @@ class GeneratorView(QWidget):
             note.add(label(f"{c.model or 'This generator'} outputs a CW carrier. Use the Pulse tab for pulse "
                            "modulation and Sweep & list for frequency and level stepping.", "muted", wrap=True))
             v.insertWidget(0, note)
+        self.corr_box = CorrectionsBox(self.ctl.corrections, "generator", lambda: self.ctl.driver.state.frequency_hz)
+        self.corr_box.changed.connect(self._on_corrections)
+        v.addWidget(self.corr_box)
         v.addStretch(1)
         self._rebuild_params()
         return w
@@ -387,8 +391,21 @@ class GeneratorView(QWidget):
             self.signal.mark_plan_time(None)
         self.status.emit(f"{self.ctl.title}: sweep {'running' if running else 'stopped'}")
 
+    def _on_corrections(self) -> None:
+        self._update_level_range()
+        tasks.run(self._set_level(self.sp_level.value()), f"Apply corrections on {self.ctl.title}")
+
+    def _update_level_range(self) -> None:
+        """The level box is the level at the DUT: shift its limits by the path loss."""
+        loss = self.ctl.corrections.at(self.ctl.driver.state.frequency_hz)
+        self.sp_level.minimum = self.caps.min_level_dbm - loss
+        self.sp_level.maximum = self.caps.max_level_dbm - loss
+
     def _sync_from_state(self) -> None:
         s = self.ctl.driver.state
+        if hasattr(self, "corr_box"):
+            self.corr_box.update_readout()
+            self._update_level_range()
         for w in (self.ed_freq, self.sp_level, self.btn_rf):
             w.blockSignals(True)
         self.ed_freq.setValue(s.frequency_hz)
@@ -400,7 +417,9 @@ class GeneratorView(QWidget):
             w.blockSignals(False)
         mode = "IQ" if s.mode == "iq" else "CW"
         extra = f" · pulsed {s.duty_cycle * 100:.3g} %" if s.pulse_enabled else ""
-        self.lbl_actual.setText(f"Instrument: {s.level_dbm:.2f} dBm · {mode}{extra}")
+        corr = (f" · corr {self.ctl.corrections.at(s.frequency_hz):+.2f} dB"
+                if self.ctl.corrections.active else "")
+        self.lbl_actual.setText(f"Instrument: {s.level_dbm:.2f} dBm · {mode}{extra}{corr}")
         if hasattr(self, "lbl_pulse_figures"):
             self._update_pulse_figures()
         self._refresh_signal()
@@ -464,6 +483,26 @@ class GeneratorView(QWidget):
         self.sp_level.setValue(level_dbm)
         self.sp_level.blockSignals(False)
         self._sync_from_state()
+
+    def pulse_state(self) -> dict:
+        return {"on_s": self.ed_on.value(), "period_s": self.ed_period.value(),
+                "enabled": self.chk_pulse.isChecked()}
+
+    async def restore_pulse(self, d: dict | None) -> None:
+        """Restore pulse settings from a session (after the waveform, so IQ pulsing gates it)."""
+        if not d:
+            return
+        for w in (self.ed_on, self.ed_period, self.chk_pulse):
+            w.blockSignals(True)
+        self.ed_on.setValue(float(d.get("on_s", self.ed_on.value())))
+        self.ed_period.setValue(float(d.get("period_s", self.ed_period.value())))
+        self.chk_pulse.setChecked(bool(d.get("enabled", False)))
+        for w in (self.ed_on, self.ed_period, self.chk_pulse):
+            w.blockSignals(False)
+        self._update_pulse_figures()
+        enabled = self.chk_pulse.isChecked()
+        if (enabled or self.ctl.driver.state.pulse_enabled) and self.caps.can_pulse:
+            await self._set_pulse(self.ed_on.value(), self.ed_period.value(), enabled)
 
     # ---- pulse -------------------------------------------------------------------------
     def _pulse_inputs_changed(self) -> None:

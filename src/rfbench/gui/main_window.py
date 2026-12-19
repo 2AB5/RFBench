@@ -19,6 +19,7 @@ from ..core import export
 from ..core.controllers import AnalyzerController, GeneratorController
 from ..core.measurements import TraceMode
 from ..units import format_freq
+from ..core.corrections import Corrections
 from ..core.session import AnalyzerEntry, GeneratorEntry, Session
 from ..instruments import registry
 from ..instruments.base import DeviceAddress, SignalGenerator, SpectrumAnalyzer
@@ -528,13 +529,15 @@ class MainWindow(QMainWindow):
         s = Session()
         for ctl, view in self.analyzers.values():
             s.analyzers.append(AnalyzerEntry(ctl.address if ctl.info is None else ctl.info.address,
-                                             ctl.settings, view.processor.mode.value, view.processor.average_count))
+                                             ctl.settings, view.processor.mode.value, view.processor.average_count,
+                                             Corrections.from_dict(ctl.corrections.to_dict()), view.view_state()))
         for ctl, view in self.generators.values():
             st = ctl.driver.state
             spec = ctl.waveform.spec if ctl.waveform is not None and st.mode == "iq" else None
             s.generators.append(GeneratorEntry(ctl.info.address if ctl.info else ctl.address, st.frequency_hz,
                                                ctl.requested_level_dbm, ctl.level_reference, spec,
-                                               sweep=view.sweep.source()))
+                                               sweep=view.sweep.source(), pulse=view.pulse_state(),
+                                               corrections=Corrections.from_dict(ctl.corrections.to_dict())))
         return s
 
     def _save_session(self) -> None:
@@ -564,13 +567,19 @@ class MainWindow(QMainWindow):
                 _, view = pair
                 view.cb_mode.setCurrentIndex(max(0, view.cb_mode.findData(TraceMode(entry.trace_mode).value)))
                 view.sp_avg.setValue(entry.average_count)
+                view.corr_box.set_corrections(entry.corrections)
                 await view.apply(entry.settings)
+                view.restore_view_state(entry.view)
         for entry in session.generators:
             key = str(entry.address)
             pair = self.generators.get(key) or await self._connect_quietly(entry.address)
             if pair:
                 _, view = pair
+                view.corr_box.blockSignals(True)  # the level is applied below, with the corrections in place
+                view.corr_box.set_corrections(entry.corrections)
+                view.corr_box.blockSignals(False)
                 await view.apply(entry.frequency_hz, entry.level_dbm, entry.level_reference, entry.waveform)
+                await view.restore_pulse(entry.pulse)
                 if entry.sweep:
                     view.sweep.load_source(entry.sweep)  # restored, not started
         log.info("Session loaded (%d analyzers, %d generators)", len(session.analyzers), len(session.generators))
