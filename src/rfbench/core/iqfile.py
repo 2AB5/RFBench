@@ -2,9 +2,10 @@
 
 Formats:
 
-* **SigMF** (``.sigmf-meta`` + ``.sigmf-data``, complex float32): the default for
-  recordings; keeps sample rate, centre frequency and level scaling. Readable by GNU Radio,
-  inspectrum, SDR tools.
+* **SigMF** (``.sigmf-meta`` + ``.sigmf-data``, or a ``.sigmf`` archive): the default for
+  recordings; keeps sample rate, centre frequency, level scaling and annotations (e.g.
+  detected pulses). Readable by GNU Radio, inspectrum, IQEngine and other SDR tools.
+  Reads cf32/cf64/ci32/ci16/ci8/cu8 (little or big endian); writes cf32_le.
 * ``.cf32`` / ``.fc32`` / ``.iq`` / ``.bin``: raw interleaved float32 I/Q (needs the sample rate).
 * ``.npy``: a complex NumPy array.
 * ``.wav``: stereo, left = I, right = Q (16/32-bit integer or 32-bit float); the WAV rate is the
@@ -15,10 +16,13 @@ Formats:
 from __future__ import annotations
 
 import datetime as _dt
+import io
 import json
+import tarfile
 import time
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +32,7 @@ from .waveforms import MAX_SAMPLES, Waveform, WaveformSpec
 
 RAW_SUFFIXES = (".cf32", ".fc32", ".iq", ".bin", ".raw")
 SUFFIXES = (".sigmf-meta", ".sigmf-data", ".npy", ".wav", ".csv", ".txt") + RAW_SUFFIXES
-FILE_FILTER = ("IQ recordings (*.sigmf-meta *.sigmf-data *.cf32 *.fc32 *.iq *.bin *.raw *.npy *.wav *.csv *.txt);;"
+FILE_FILTER = ("IQ recordings (*.sigmf-meta *.sigmf-data *.sigmf *.cf32 *.fc32 *.iq *.bin *.raw *.npy *.wav *.csv *.txt);;"
                "All files (*)")
 
 
@@ -41,6 +45,13 @@ class IQRecording:
     calibrated: bool = False
     description: str = ""
     path: Path | None = None
+    #: SigMF ``global`` object as read (empty for other formats).
+    meta: dict[str, Any] = field(default_factory=dict)
+    #: SigMF ``captures`` and ``annotations`` lists.
+    captures: list[dict[str, Any]] = field(default_factory=list)
+    annotations: list[dict[str, Any]] = field(default_factory=list)
+    #: SigMF datatype of the source file ("" for other formats).
+    datatype: str = ""
 
     @property
     def duration_s(self) -> float:
@@ -60,11 +71,9 @@ def _sigmf_paths(path: Path) -> tuple[Path, Path]:
     return Path(base + ".sigmf-meta"), Path(base + ".sigmf-data")
 
 
-def save_sigmf(capture: IQCapture | IQRecording, path: str | Path, description: str = "") -> Path:
-    """Write a SigMF recording; returns the ``.sigmf-meta`` path."""
-    meta_path, data_path = _sigmf_paths(Path(path))
-    iq = np.ascontiguousarray(capture.iq, dtype=np.complex64)
-    iq.tofile(data_path)
+def sigmf_meta(capture: IQCapture | IQRecording, description: str = "",
+               annotations: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """SigMF metadata for a capture or recording (datatype cf32_le)."""
     center = float(capture.center_hz)
     stamp = getattr(capture, "timestamp", time.time())
     calibrated = isinstance(capture, IQCapture) or getattr(capture, "calibrated", False)
@@ -84,41 +93,150 @@ def save_sigmf(capture: IQCapture | IQRecording, path: str | Path, description: 
         }],
         "annotations": [],
     }
+    g = meta["global"]
     if isinstance(capture, IQCapture):
-        meta["global"]["rfbench:ref_level_dbm"] = capture.ref_level_dbm
-        meta["global"]["rfbench:bandwidth_hz"] = capture.bandwidth_hz
+        g["rfbench:ref_level_dbm"] = capture.ref_level_dbm
+        g["rfbench:bandwidth_hz"] = capture.bandwidth_hz
+        if capture.source:
+            g["core:hw"] = capture.source
+    else:
+        # Keep what a loaded SigMF file said about itself (author, hw, license, extensions ...).
+        for k, v in capture.meta.items():
+            if k not in ("core:datatype", "core:sample_rate", "core:version", "core:offset", "core:sha512",
+                         "core:dataset", "core:num_channels", "core:metadata_only") and k not in g:
+                g[k] = v
+        if description:
+            g["core:description"] = description
+        if capture.captures and capture.captures[0].get("core:datetime"):
+            meta["captures"][0]["core:datetime"] = capture.captures[0]["core:datetime"]
+    anns = capture.annotations if annotations is None and isinstance(capture, IQRecording) else annotations or []
+    meta["annotations"] = sorted((dict(a) for a in anns), key=lambda a: int(a.get("core:sample_start", 0)))
+    return meta
+
+
+def save_sigmf(capture: IQCapture | IQRecording, path: str | Path, description: str = "",
+               annotations: list[dict[str, Any]] | None = None, archive: bool = False) -> Path:
+    """Write a SigMF recording; returns the ``.sigmf-meta`` path (or the ``.sigmf`` archive).
+    ``annotations`` are SigMF annotation objects (see :func:`pulse_annotations`)."""
+    meta = sigmf_meta(capture, description, annotations)
+    data = np.ascontiguousarray(capture.iq, dtype="<c8")
+    if archive or str(path).endswith(".sigmf"):
+        return _save_archive(meta, data, Path(path))
+    meta_path, data_path = _sigmf_paths(Path(path))
+    data.tofile(data_path)
     meta_path.write_text(json.dumps(meta, indent=2))
     return meta_path
 
 
-_SIGMF_TYPES = {
-    "cf32_le": np.dtype("<c8"), "cf64_le": np.dtype("<c16"),
-    "ci16_le": np.dtype("<i2"), "ci8": np.dtype("i1"), "cu8": np.dtype("u1"),
-}
+def _save_archive(meta: dict[str, Any], data: np.ndarray, path: Path) -> Path:
+    """SigMF archive: an uncompressed tar holding ``<name>/<name>.sigmf-meta`` and ``-data``."""
+    meta_path, _ = _sigmf_paths(path)
+    name = meta_path.name[: -len(".sigmf-meta")]
+    out = meta_path.with_name(name + ".sigmf")
+    with tarfile.open(out, "w", format=tarfile.PAX_FORMAT) as tar:
+        for suffix, payload in ((".sigmf-meta", json.dumps(meta, indent=2).encode()),
+                                (".sigmf-data", data.tobytes())):
+            info = tarfile.TarInfo(f"{name}/{name}{suffix}")
+            info.size = len(payload)
+            info.mtime = int(time.time())
+            info.mode = 0o644
+            tar.addfile(info, io.BytesIO(payload))
+    return out
+
+
+def pulse_annotations(report, capture: IQCapture, label: str = "pulse") -> list[dict[str, Any]]:
+    """SigMF annotations for the pulses of a :class:`~rfbench.core.pulse.PulseReport`."""
+    fs = capture.sample_rate_hz
+    bw = capture.bandwidth_hz or 0.8 * fs
+    out = []
+    for p in report.pulses:
+        start = max(0, int(round(p.start_s * fs)))
+        count = max(1, int(round(p.width_s * fs)))
+        lo = hi = None
+        if p.chirp_bw_hz:
+            mid = capture.center_hz + (p.freq_offset_hz or 0.0)
+            lo, hi = mid - p.chirp_bw_hz / 2, mid + p.chirp_bw_hz / 2
+        elif p.freq_offset_hz is not None:
+            mid = capture.center_hz + p.freq_offset_hz
+            lo, hi = mid - min(bw, 2 / max(p.width_s, 1e-12)) / 2, mid + min(bw, 2 / max(p.width_s, 1e-12)) / 2
+        comment = f"width {p.width_s * 1e6:.4g} us, peak {p.peak_dbm:.2f} dBm"
+        if p.pri_s:
+            comment += f", PRI {p.pri_s * 1e6:.4g} us"
+        if p.modulation:
+            comment += f", {p.modulation}"
+        a: dict[str, Any] = {"core:sample_start": start, "core:sample_count": count,
+                             "core:label": f"{label} {p.index}", "core:comment": comment,
+                             "core:generator": "RF Bench pulse analysis"}
+        if lo is not None:
+            a["core:freq_lower_edge"], a["core:freq_upper_edge"] = lo, hi
+        out.append(a)
+    return out
 
 
 def _load_sigmf(path: Path) -> IQRecording:
+    if path.suffix == ".sigmf" and tarfile.is_tarfile(path):
+        return _load_sigmf_archive(path)
     meta_path, data_path = _sigmf_paths(path)
-    meta = json.loads(meta_path.read_text())
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    return _sigmf_recording(meta, data_path.read_bytes(), meta_path)
+
+
+def _load_sigmf_archive(path: Path) -> IQRecording:
+    with tarfile.open(path) as tar:
+        members = {m.name: m for m in tar.getmembers() if m.isfile()}
+        metas = sorted(n for n in members if n.endswith(".sigmf-meta"))
+        if not metas:
+            raise ValueError("the archive holds no .sigmf-meta file")
+        meta_name = metas[0]
+        data_name = meta_name[: -len("-meta")] + "-data"
+        if data_name not in members:
+            raise ValueError(f"the archive has no {Path(data_name).name}")
+        meta = json.loads(tar.extractfile(members[meta_name]).read().decode("utf-8"))
+        data = tar.extractfile(members[data_name]).read()
+    rec = _sigmf_recording(meta, data, path)
+    if len(metas) > 1:
+        rec.description = (rec.description + f" (first of {len(metas)} recordings)").strip()
+    return rec
+
+
+def _sigmf_dtype(name: str) -> tuple[np.dtype, bool, float, float]:
+    """numpy component dtype, is_complex, offset, scale for a SigMF datatype string."""
+    import re
+    m = re.fullmatch(r"([cr])([fiu])(8|16|32|64)(_le|_be)?", name)
+    if not m:
+        raise ValueError(f"unsupported SigMF datatype {name!r}")
+    kind, num, bits, endian = m.group(1), m.group(2), int(m.group(3)), m.group(4) or ""
+    if num == "f" and bits not in (32, 64):
+        raise ValueError(f"unsupported SigMF datatype {name!r}")
+    order = ">" if endian == "_be" else "<"
+    dt = np.dtype(f"{order}{num}{bits // 8}")
+    if num == "f":
+        return dt, kind == "c", 0.0, 1.0
+    full = 2.0 ** (bits - 1)
+    return dt, kind == "c", (full if num == "u" else 0.0), full
+
+
+def _sigmf_recording(meta: dict[str, Any], data: bytes, path: Path) -> IQRecording:
     g = meta.get("global", {})
     dtype = g.get("core:datatype", "cf32_le")
-    if dtype not in _SIGMF_TYPES:
-        raise ValueError(f"unsupported SigMF datatype {dtype!r} (use cf32_le, cf64_le, ci16_le, ci8 or cu8)")
-    raw = np.fromfile(data_path, dtype=_SIGMF_TYPES[dtype])
-    if dtype.startswith("cf"):
-        iq = raw.astype(np.complex64)
+    if int(g.get("core:num_channels", 1) or 1) != 1:
+        raise ValueError("multi-channel SigMF recordings are not supported")
+    comp, is_complex, offset, scale = _sigmf_dtype(dtype)
+    raw = np.frombuffer(data, dtype=comp)
+    if is_complex:
+        raw = raw[: len(raw) // 2 * 2].reshape(-1, 2)
+        x = (raw.astype(np.float64) - offset) / scale
+        iq = (x[:, 0] + 1j * x[:, 1]).astype(np.complex64)
     else:
-        pairs = raw.astype(np.float32).reshape(-1, 2)
-        if dtype == "cu8":
-            pairs = (pairs - 127.5) / 127.5
-        elif dtype == "ci8":
-            pairs /= 128.0
-        else:
-            pairs /= 32768.0
-        iq = (pairs[:, 0] + 1j * pairs[:, 1]).astype(np.complex64)
+        iq = ((raw.astype(np.float64) - offset) / scale).astype(np.complex64)
     captures = meta.get("captures") or [{}]
-    return IQRecording(iq, float(g.get("core:sample_rate", 0.0)), float(captures[0].get("core:frequency", 0.0)),
-                       bool(g.get("rfbench:calibrated_mw", False)), g.get("core:description", ""), meta_path)
+    if any(c.get("core:header_bytes") for c in captures):
+        raise ValueError("SigMF files with core:header_bytes are not supported")
+    return IQRecording(iq, float(g.get("core:sample_rate", 0.0) or 0.0),
+                       float(captures[0].get("core:frequency", 0.0) or 0.0),
+                       bool(g.get("rfbench:calibrated_mw", False)), g.get("core:description", ""), path,
+                       meta=dict(g), captures=list(captures if meta.get("captures") else []),
+                       annotations=list(meta.get("annotations") or []), datatype=dtype)
 
 
 def _load_wav(path: Path) -> IQRecording:
