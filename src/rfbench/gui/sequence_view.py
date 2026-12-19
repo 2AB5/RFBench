@@ -619,7 +619,8 @@ class SequenceView(QWidget):
         if st["units"]:
             self.lbl_stats.setText(f"{st['runs']} runs · {st['units']} units · {st['passed']} pass / "
                                    f"{st['failed']} fail · yield {st['yield_pct']:.1f} % · "
-                                   f"first pass {st['first_pass_pct']:.1f} %")
+                                   f"first pass {st['first_pass_pct']:.1f} %"
+                                   + (f" · {st['stopped']} stopped (not counted)" if st["stopped"] else ""))
         else:
             self.lbl_stats.setText(f"No runs in {self.store.root} yet")
 

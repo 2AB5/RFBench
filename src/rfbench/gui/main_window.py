@@ -511,8 +511,8 @@ class MainWindow(QMainWindow):
             await ctl.disconnect()
         finally:
             ctl.worker.shutdown()
-        if isinstance(ctl, GeneratorController):
-            self.mixer_view.refresh_instruments()  # drop a mixer that used this generator
+            if isinstance(ctl, GeneratorController):
+                self.mixer_view.refresh_instruments()  # drop a mixer that used it, even if unplugged
         log.info("Disconnected %s", key)
 
     async def disconnect_all(self) -> None:

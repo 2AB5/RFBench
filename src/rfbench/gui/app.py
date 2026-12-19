@@ -152,8 +152,149 @@ async def self_test(window, report_path: Path) -> bool:
             await asyncio.sleep(0.05)
         raise AssertionError("RF still on")
 
+    async def corrections():
+        from ..core.corrections import CorrectionTable
+        sa_ctl, sa_view = state["sa"]
+        sg_ctl, _ = state["sg"]
+        await sg_ctl.cw()
+        await sg_ctl.set_rf(True)
+        await sa_ctl.update(center_hz=915e6, span_hz=2e6, rbw_hz=10e3, ref_level_dbm=0)
+        before = find_peaks(await sa_ctl.sweep(), 1)[0].level_dbm
+        table = CorrectionTable.parse("100M, 6\n3G, 6", "pad")
+        from ..core.corrections import Corrections
+        sa_view.corr_box.set_corrections(Corrections(0.0, [table]))
+        after = find_peaks(await sa_ctl.sweep(), 1)[0].level_dbm
+        sa_view.corr_box.set_corrections(Corrections())
+        if abs(after - before - 6.0) > 0.3:
+            raise AssertionError(f"corrected {after:.2f} dBm vs {before:.2f} dBm, expected +6 dB")
+        return f"{before:.2f} dBm -> {after:.2f} dBm with a 6 dB table"
+
+    async def sequence():
+        from ..core import testseq
+        from ..core.history import ResultsStore, yield_stats
+        from .sequence_view import save_pdf
+        sa_ctl, _ = state["sa"]
+        sg_ctl, _ = state["sg"]
+        seq = {"name": "Self-test", "steps": [
+            {"generator": {"frequency": "1G", "level": -20, "cw": True, "rf": True}},
+            {"prompt": "continue"},
+            {"measure": "peak", "name": "Level", "center": "1G", "span": "1M", "rbw": "10k", "ref": 0,
+             "min": -21.5, "max": -18.5},
+            {"rf": False}]}
+
+        async def yes(_text):
+            return True
+
+        res = await testseq.SequenceRunner(seq, analyzer=sa_ctl, generator=sg_ctl, on_prompt=yes,
+                                           dut={"serial": "ST-1", "model": "self-test"}).run()
+        store = ResultsStore(out / "results")
+        saved = store.save(res, seq)
+        pdf = save_pdf(res, out / "report.pdf")
+        st = yield_stats(store.entries())
+        if res.verdict != "PASS" or st["units"] != 1 or pdf.stat().st_size < 2000 or not saved.with_suffix(".html").exists():
+            raise AssertionError(f"verdict {res.verdict}, history {st}, pdf {pdf.stat().st_size} B")
+        return f"{res.verdict}, saved {saved.name}, PDF {pdf.stat().st_size} B"
+
+    async def sigmf():
+        from ..core import iqfile, iqview
+        sa_ctl, sa_view = state["sa"]
+        cap = sa_view.time_view.capture
+        if cap is None:
+            raise AssertionError("no capture from the pulse check")
+        rep = sa_view.time_view.report
+        anns = iqfile.pulse_annotations(rep, cap) if rep else []
+        meta = iqfile.save_sigmf(cap, out / "cap", annotations=anns)
+        arch = iqfile.save_sigmf(cap, out / "cap.sigmf", annotations=anns)
+        back = iqfile.load(arch)
+        sg = iqview.spectrogram(back.iq, back.sample_rate_hz, 512, 200)
+        await window.iq_viewer.open(meta)
+        if len(back.iq) != len(cap.iq) or len(back.annotations) != len(anns) or sg.db.shape[1] != 512:
+            raise AssertionError("SigMF round trip differs")
+        return f"{len(anns)} annotations, archive {arch.stat().st_size} B"
+
+    async def mixer():
+        from ..core.mixer import MixerConfig, Upconverter
+        sg_ctl, _ = state["sg"]
+        lo_ctl, _ = await window.connect_instrument("sim-blx:BLX1")
+        up = Upconverter(sg_ctl, lo_ctl, MixerConfig(if_hz=1e9, sideband="lower"))
+        await up.set_frequency(12e9)
+        await up.set_level(-20)
+        if abs(lo_ctl.driver.state.frequency_hz - 13e9) > 1 or abs(sg_ctl.driver.state.frequency_hz - 1e9) > 1:
+            raise AssertionError("mixer plan not applied")
+        return up.plan.describe()
+
+    async def vna():
+        from ..core.corrections import CorrectionTable
+        vctl, vview = await window.connect_instrument("sim-vna")
+        sp = await vctl.measure()
+        path = sp.save_touchstone(out / "dut.s2p")
+        table = CorrectionTable.load(path)
+        vview._show(sp)  # noqa: SLF001 - draws through pyqtgraph
+        if len(sp.freqs_hz) < 2 or not table.points:
+            raise AssertionError("no VNA data")
+        return f"{len(sp.freqs_hz)} points, {', '.join(sp.data)}, Touchstone {path.stat().st_size} B"
+
+    async def scpi():
+        import socket
+        import threading
+        from ..core.controllers import GeneratorController
+        srv = socket.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        values = {"FREQ": "1000000000", "POW": "-20"}
+
+        def serve():
+            conn, _ = srv.accept()
+            buf = b""
+            with conn:
+                while True:
+                    data = conn.recv(4096)
+                    if not data:
+                        return
+                    buf += data
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        cmd = line.decode().strip().upper()
+                        if cmd == "*IDN?":
+                            reply = "RFBench,Loopback,1,1"
+                        elif cmd == "SYST:ERR?":
+                            reply = '0,"No error"'
+                        elif cmd.endswith("? MIN"):
+                            reply = "1e5" if cmd.startswith("FREQ") else "-130"
+                        elif cmd.endswith("? MAX"):
+                            reply = "6e9" if cmd.startswith("FREQ") else "20"
+                        elif cmd.endswith("?"):
+                            reply = values.get(cmd[:-1], "0")
+                        else:
+                            key, _, val = cmd.partition(" ")
+                            if key in values:
+                                values[key] = val
+                            reply = None
+                        if reply is not None:
+                            conn.sendall(reply.encode() + b"\n")
+
+        threading.Thread(target=serve, daemon=True).start()
+        port = srv.getsockname()[1]
+        ctl = GeneratorController.from_address(f"scpi-sg@127.0.0.1:{port}/generic")
+        async with ctl:
+            got = await ctl.set_frequency(2.4e9)
+        srv.close()
+        if abs(got - 2.4e9) > 1:
+            raise AssertionError(f"SCPI frequency read back {got}")
+        return f"SCPI over TCP: {ctl.info.model if ctl.info else 'loopback'}, frequency {got / 1e9:g} GHz"
+
+    async def session():
+        from ..core.session import Session
+        path = window.current_session().save(out / "session.json")
+        back = Session.load(path)
+        if not back.analyzers or not back.generators or not back.vnas:
+            raise AssertionError("session is missing instruments")
+        return f"{len(back.analyzers)} analyzer, {len(back.generators)} generators, {len(back.vnas)} VNA"
+
     for name, fn in (("connect", connect), ("loopback", loopback), ("pulse", pulse_capture),
-                     ("modulation", modulation), ("export", exports), ("rf_off", rf_off)):
+                     ("modulation", modulation), ("export", exports), ("corrections", corrections),
+                     ("sequence", sequence), ("sigmf", sigmf), ("mixer", mixer), ("vna", vna), ("scpi", scpi),
+                     ("session", session), ("rf_off", rf_off)):
         await check(name, fn)
         if not checks[-1]["ok"] and name == "connect":
             break

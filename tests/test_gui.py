@@ -489,7 +489,7 @@ def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
         await con.connect(fake_sg.target)
         assert await con._send("FREQ?") == "3000000000"
         await con._send("POW -7")
-        assert fake_sg.state["POW"] == -7
+        assert await con._send("POW?") == "-7"  # a query after a write: the write has been processed
         assert "connected: Keysight" in con.log_view.toPlainText()
         con.disconnect()
         state = win.current_session().to_dict()

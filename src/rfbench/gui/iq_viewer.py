@@ -30,11 +30,15 @@ ANN_COLUMNS = ("Label", "Start", "Length", "Frequency", "Comment")
 
 
 def recording_from_capture(cap: IQCapture) -> iqfile.IQRecording:
+    import datetime as dt
     meta = {"rfbench:ref_level_dbm": cap.ref_level_dbm, "rfbench:bandwidth_hz": cap.bandwidth_hz}
     if cap.source:
         meta["core:hw"] = cap.source
+    stamp = dt.datetime.fromtimestamp(cap.timestamp, dt.timezone.utc).isoformat().replace("+00:00", "Z")
     return iqfile.IQRecording(np.asarray(cap.iq, dtype=np.complex64), cap.sample_rate_hz, cap.center_hz, True,
-                              cap.source, None, meta=meta, datatype="cf32_le")
+                              cap.source, None, meta=meta, datatype="cf32_le",
+                              captures=[{"core:sample_start": 0, "core:frequency": cap.center_hz,
+                                         "core:datetime": stamp}])
 
 
 def _fmt_s(v: float) -> str:
@@ -293,7 +297,7 @@ class IQViewer(QWidget):
         self.image.setImage(sg.db.T, autoLevels=False)  # row-major: rows = frequency (y), columns = time (x)
         f0 = rec.center_hz + sg.offsets_hz[0]
         bin_hz = fs / sg.db.shape[1]
-        self.image.setRect(QRectF(0, f0 - bin_hz / 2, sg.column_s * sg.db.shape[0], fs))
+        self.image.setRect(QRectF(sg.t0_s, f0 - bin_hz / 2, sg.column_s * sg.db.shape[0], fs))
         self._apply_levels()
         self.curve_peak.setData(t, pk)
         self.curve_mean.setData(t, mean)
