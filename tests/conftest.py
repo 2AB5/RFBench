@@ -1,8 +1,11 @@
 import os
+import tempfile
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Test runs must not write into the user's Documents/RF Bench/results.
+os.environ.setdefault("RFBENCH_RESULTS_DIR", tempfile.mkdtemp(prefix="rfbench-results-"))
 
 
 @pytest.fixture(autouse=True)

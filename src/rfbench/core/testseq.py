@@ -11,13 +11,14 @@ A sequence is a JSON file (or a Python dict)::
         {"measure": "peak", "name": "Output level", "center": "2.4G", "span": "1M", "min": -11, "max": -9},
         {"sweep": {"start": "900M", "stop": "930M", "points": 7, "level": -20},
          "name": "Flatness", "flatness_db": 1.0},
+        {"prompt": "Move the cable to port B"},
         {"rf": false}
       ]
     }
 
 Numbers can be written with units ("915M", "10us", "-20 dBm"). Every step may have a
 ``"name"``. Measurements with ``min``/``max`` pass or fail; without them they are recorded.
-Duty cycle is in percent.
+Duty cycle is in percent. A ``prompt`` step pauses for the operator (continue or abort).
 The run always switches RF off at the end, also when it fails or is stopped.
 """
 
@@ -128,6 +129,28 @@ class SequenceResult:
     error: str | None = None
     stopped: bool = False
     instruments: dict[str, str] = field(default_factory=dict)
+    #: Device under test: model, serial, operator, notes (all optional).
+    dut: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"name": self.name, "verdict": self.verdict, "started_at": self.started_at,
+                "finished_at": self.finished_at, "error": self.error, "stopped": self.stopped,
+                "instruments": self.instruments, "dut": self.dut,
+                "results": [{"index": r.index, "name": r.name, "kind": r.kind, "value": r.value, "unit": r.unit,
+                             "low": r.low, "high": r.high, "passed": r.passed, "detail": r.detail,
+                             "elapsed_s": r.elapsed_s, "data": _jsonable(r.data)} for r in self.results]}
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "SequenceResult":
+        res = cls(d.get("name", "Test sequence"), started_at=float(d.get("started_at", 0.0)),
+                  finished_at=d.get("finished_at"), error=d.get("error"), stopped=bool(d.get("stopped", False)),
+                  instruments=dict(d.get("instruments") or {}), dut=dict(d.get("dut") or {}))
+        for r in d.get("results", []):
+            res.results.append(StepResult(int(r["index"]), r.get("name", ""), r.get("kind", ""), r.get("value"),
+                                          r.get("unit", ""), r.get("low"), r.get("high"), r.get("passed"),
+                                          r.get("detail", ""), dict(r.get("data") or {}),
+                                          float(r.get("elapsed_s", 0.0))))
+        return res
 
     @property
     def checks(self) -> list[StepResult]:
@@ -150,6 +173,9 @@ class SequenceResult:
         path = Path(path)
         with path.open("w", newline="", encoding="utf-8") as fh:
             fh.write(f"# {self.name}: {self.verdict}\n# started {_stamp(self.started_at)}\n")
+            for k, v in self.dut.items():
+                if v:
+                    fh.write(f"# {k}: {v}\n")
             for k, v in self.instruments.items():
                 fh.write(f"# {k}: {v}\n")
             if self.error:
@@ -173,6 +199,9 @@ class SequenceResult:
         plots = "".join(_plot_html(r) for r in self.results if r.data.get("points"))
         inst = "".join(f"<tr><td>{html.escape(k)}</td><td>{html.escape(v)}</td></tr>"
                        for k, v in self.instruments.items())
+        dut_rows = "".join(f"<tr><td>{html.escape(k.capitalize())}</td><td>{html.escape(str(v))}</td></tr>"
+                           for k, v in self.dut.items() if v)
+        dut = f"<table><tr><th>Device under test</th><th></th></tr>{dut_rows}</table>" if dut_rows else ""
         err = f'<p class="fail">Error: {html.escape(self.error)}</p>' if self.error else ""
         dur = f"{(self.finished_at or time.time()) - self.started_at:.1f} s"
         return f"""<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(self.name)}</title>
@@ -188,7 +217,7 @@ th {{ font-weight: 600; color: #59636e; }} .pass {{ color: #1a7f37; font-weight:
 </style></head><body>
 <h1>{html.escape(self.name)} &nbsp;<span class="verdict">{self.verdict}</span></h1>
 <div class="meta">Started {_stamp(self.started_at)} · duration {dur} · RF Bench</div>{err}
-<table><tr><th>Instrument</th><th></th></tr>{inst}</table>
+{dut}<table><tr><th>Instrument</th><th></th></tr>{inst}</table>
 <table><tr><th>#</th><th>Step</th><th>Value</th><th>Limits</th><th>Result</th><th>Detail</th></tr>
 {''.join(rows)}</table>{plots}</body></html>"""
 
@@ -196,6 +225,18 @@ th {{ font-weight: 600; color: #59636e; }} .pass {{ color: #1a7f37; font-weight:
         path = Path(path)
         path.write_text(self.to_html(), encoding="utf-8")
         return path
+
+
+def _jsonable(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {str(k): _jsonable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_jsonable(v) for v in obj]
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return None
+    return obj
 
 
 def _stamp(t: float) -> str:
@@ -229,6 +270,10 @@ def _plot_html(r: StepResult) -> str:
     return f'<p><img alt="{html.escape(r.name)}" src="data:image/png;base64,{base64.b64encode(buf.getvalue()).decode()}"></p>'
 
 
+#: The key that identifies each kind of step.
+STEP_KINDS = ("generator", "analyzer", "wait", "measure", "sweep", "rf", "prompt")
+
+
 class SequenceError(ValueError):
     pass
 
@@ -246,9 +291,9 @@ def validate(seq: dict) -> None:
     for i, step in enumerate(seq["steps"], 1):
         if not isinstance(step, dict):
             raise SequenceError(f"step {i}: must be an object")
-        kinds = [k for k in ("generator", "analyzer", "wait", "measure", "sweep", "rf") if k in step]
+        kinds = [k for k in STEP_KINDS if k in step]
         if len(kinds) != 1:
-            raise SequenceError(f"step {i}: needs exactly one of generator / analyzer / wait / measure / sweep / rf")
+            raise SequenceError(f"step {i}: needs exactly one of {' / '.join(STEP_KINDS)}")
         if "measure" in step and step["measure"] not in MEASUREMENTS:
             raise SequenceError(f"step {i}: unknown measurement {step['measure']!r} (use {', '.join(MEASUREMENTS)})")
         if step.get("measure") == "pulse" and step.get("metric", "duty_cycle") not in PULSE_METRICS:
@@ -260,15 +305,20 @@ class SequenceRunner:
 
     def __init__(self, seq: dict, *, analyzer=None, generator=None,
                  on_result: Callable[[StepResult], None] | None = None,
-                 on_trace: Callable[[Any], None] | None = None):
+                 on_trace: Callable[[Any], None] | None = None,
+                 on_prompt: Callable[[str], Any] | None = None,
+                 dut: dict[str, str] | None = None):
+        """``on_prompt(text)`` is awaited for ``prompt`` steps and returns True to continue,
+        False to stop. Without it, prompts are logged and the run continues."""
         validate(seq)
         self.seq = seq
         self.sa = analyzer
         self.sg = generator
         self.on_result = on_result
         self.on_trace = on_trace
+        self.on_prompt = on_prompt
         self._stop = asyncio.Event()
-        self.result = SequenceResult(seq.get("name", "Test sequence"))
+        self.result = SequenceResult(seq.get("name", "Test sequence"), dut={k: v for k, v in (dut or {}).items() if v})
         self.last_trace = None
 
     def stop(self) -> None:
@@ -321,6 +371,17 @@ class SequenceRunner:
             return StepResult(i, name or ("RF on" if step["rf"] else "RF off"), "rf")
         if "analyzer" in step:
             return await self._analyzer(i, name, step["analyzer"])
+        if "prompt" in step:
+            text = str(step["prompt"])
+            ok = True
+            if self.on_prompt is not None:
+                ok = await self.on_prompt(text)
+            else:
+                log.info("Prompt (no operator, continuing): %s", text)
+            if not ok:
+                self._stop.set()
+                self.result.stopped = True
+            return StepResult(i, name or "Operator", "prompt", detail=f"{text} — {'continued' if ok else 'aborted'}")
         if "wait" in step:
             s = _num(step["wait"], "s")
             try:
