@@ -94,10 +94,10 @@ class ScpiGenerator(SignalGenerator):
             pmin, pmax = self._range("POW", -130.0, 20.0)
             has_pulse = self.dialect in PULSE
             if has_pulse:
-                # Without the pulse option the query is rejected and gets no reply; *OPC? always
-                # answers, so the reply has two fields only when the option is there.
-                reply = s.query(PULSE[self.dialect]["query_period"] + ";*OPC?")
-                has_pulse = ";" in reply and not s.errors()
+                # Without the pulse option the query is rejected and gets no reply at all, so ask
+                # with a short timeout (a late reply is drained before the next command).
+                reply = s.try_query(PULSE[self.dialect]["query_period"], timeout_s=1.5)
+                has_pulse = reply is not None and not s.errors()
                 s.errors()
             self._caps = GeneratorCapabilities(fmin, fmax, pmin, pmax, has_hw_pulse=has_pulse,
                                                pulse_min_s=20e-9, pulse_max_s=40.0, level_step_db=0.01,

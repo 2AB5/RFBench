@@ -62,8 +62,11 @@ class CorrectionTable:
         """``frequency, loss`` per line (``1G, 2.5``). Blank lines and ``#`` comments are
         ignored. If the header names the column ``gain`` or ``S21`` the values are path
         gain and are negated."""
+        import re
         points: list[tuple[float, float]] = []
         sign = 1.0
+        scale = 1.0  # unit for bare frequency numbers, from a header such as "Freq (GHz)"
+        header_done = False
         for n, raw in enumerate(text.splitlines(), 1):
             line = raw.split("#", 1)[0].strip()
             if not line:
@@ -73,14 +76,19 @@ class CorrectionTable:
                 parts = parts[0].split()  # whitespace-separated: "1.5 GHz 2.1" or "1.5e9 2.1"
                 if len(parts) == 3 and parts[1].isalpha():
                     parts = [parts[0] + parts[1], parts[2]]
-            if not points and not any(ch.isdigit() for ch in line):
-                if any(k in line.lower() for k in ("gain", "s21")):
+            if not points and not header_done and not _numeric_row(parts):
+                header_done = True  # the first line names the columns, e.g. "Freq (GHz), S21 (dB)"
+                low = line.lower()
+                if "gain" in low or "s21" in low or "s12" in low:
                     sign = -1.0
-                continue  # header
+                unit = re.search(r"\b(ghz|mhz|khz|hz)\b", parts[0].lower())
+                scale = {"ghz": 1e9, "mhz": 1e6, "khz": 1e3, "hz": 1.0}[unit.group(1)] if unit else 1.0
+                continue
             if len(parts) < 2:
                 raise ValueError(f"line {n}: expected 'frequency, loss'")
             try:
-                freq = parse_value(parts[0], "Hz")
+                f_text = parts[0].strip()
+                freq = float(f_text) * scale if _plain_number(f_text) else parse_value(f_text, "Hz")
                 val = float(parts[1].lower().removesuffix("db").strip())
             except ValueError as exc:
                 raise ValueError(f"line {n}: {exc}") from None
@@ -140,6 +148,23 @@ class CorrectionTable:
     def from_dict(cls, d: dict[str, Any]) -> "CorrectionTable":
         return cls(d.get("name", "Table"), [tuple(p) for p in d["points"]], bool(d.get("enabled", True)),
                    d.get("source", ""))
+
+
+def _plain_number(text: str) -> bool:
+    try:
+        float(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _numeric_row(parts: list[str]) -> bool:
+    """True when the row starts with a frequency (a data row); a header starts with a name."""
+    try:
+        parse_value(parts[0], "Hz")
+        return True
+    except (ValueError, IndexError):
+        return False
 
 
 @dataclass

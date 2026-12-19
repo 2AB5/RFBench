@@ -101,17 +101,22 @@ def test_history_store_entries_yield_and_csv(tmp_path):
     store.save(_result("U1", True, t0 + 60, 21.0))
     p = store.save(_result("U2", True, t0 + 120, 22.0))
     store.save(_result("U3", False, t0 + 180, 40.0))
+    stopped = _result("U4", True, t0 + 200)
+    stopped.stopped = True
+    store.save(stopped)
     assert p.with_suffix(".html").exists() and "_PASS" in p.name and p.parent.name.count("-") == 1
     (tmp_path / "results" / "junk").mkdir()
     (tmp_path / "results" / "junk" / "x.json").write_text("{not json")
     entries = store.entries()
-    assert [e.serial for e in entries] == ["U3", "U2", "U1", "U1"]
+    assert [e.serial for e in entries] == ["U4", "U3", "U2", "U1", "U1"]
+    assert entries[0].verdict == "STOPPED"
+    entries = entries[1:] + entries[:1]
     assert entries[0].failed == ["Gain"] and entries[0].load().results[0].value == 40.0
     st = yield_stats(entries)
-    assert st["units"] == 3 and st["passed"] == 2 and st["yield_pct"] == pytest.approx(66.67, abs=0.01)
+    assert st["units"] == 3 and st["passed"] == 2 and st["stopped"] == 1 and st["runs"] == 5 and st["yield_pct"] == pytest.approx(66.67, abs=0.01)
     assert st["first_pass_pct"] == pytest.approx(33.33, abs=0.01)
     out = export_csv(entries, tmp_path / "h.csv").read_text().splitlines()
-    assert out[0].endswith("Gain (dB)") and len(out) == 5
+    assert out[0].endswith("Gain (dB)") and len(out) == 6
     assert safe_name(" a/b:c ") == "a-b-c" and safe_name("") == "unit"
 
 
@@ -168,3 +173,10 @@ def test_mixer_config_round_trip():
     g = object()
     with pytest.raises(ValueError, match="different"):
         Upconverter(g, g)
+
+
+def test_pulse_off_to_on_with_enabled_false():
+    s = {"generator": {"pulse": {"on": "5us", "period": "50us", "enabled": False}}}
+    assert seqedit.get(s, "generator.pulse") == "off"
+    seqedit.set_value(s, "generator.pulse", "on")
+    assert seqedit.get(s, "generator.pulse") == "on" and s["generator"]["pulse"]["on"] == "5us"

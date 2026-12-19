@@ -1,5 +1,7 @@
 """SCPI transport, the SCPI signal generator and the VNA dialects, against a fake instrument on TCP."""
 
+import time
+
 import numpy as np
 import pytest
 
@@ -66,6 +68,10 @@ async def test_scpi_generator_keysight(fake):
         await sg.set_pulse(2e-6, 20e-6)
         assert f.state["PULM:INT:PWID"] == 2e-6 and "PULM:STAT ON" in f.log
         assert sg.driver.state.pulse_enabled
+    for _ in range(100):  # "OUTP OFF" is the last write before the socket closes
+        if f.state["OUTP"] == 0:
+            break
+        time.sleep(0.01)
     assert f.state["OUTP"] == 0  # RF off on close
 
 
@@ -133,3 +139,55 @@ def test_registry_creates_new_drivers():
     assert type(create("sim-vna")).__name__ == "SimVna"
     assert type(create("vna@1.2.3.4")).__name__ == "ScpiVna"
     assert type(create("scpi@1.2.3.4")).__name__ == "ScpiGenerator"
+
+
+def test_late_reply_after_timeout_is_not_taken_for_the_next_answer():
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+
+    def client(conn):
+        buf = b""
+        with conn:
+            while True:
+                try:
+                    data = conn.recv(1024)
+                except OSError:
+                    return
+                if not data:
+                    return
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    cmd = line.decode().strip()
+                    try:
+                        if cmd == "*TST?":
+                            time.sleep(0.6)  # answers after the client gave up
+                            conn.sendall(b"0\n")
+                        elif cmd == "*IDN?":
+                            conn.sendall(b"Vendor,Model,1,1\n")
+                        elif cmd == "BLK0?":
+                            conn.sendall(b"#0\x80\xff\x00abc\n")
+                    except OSError:
+                        return
+
+    def serve():  # like an instrument: accepts a new connection whenever one comes
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=client, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    s = ScpiSession.open(f"127.0.0.1:{srv.getsockname()[1]}", timeout_s=0.3)
+    with pytest.raises(InstrumentError, match="no answer"):
+        s.query("*TST?")
+    assert s.query("*IDN?") == "Vendor,Model,1,1"  # not the late "0"
+    assert s.try_query("*TST?", timeout_s=0.2) is None
+    assert s.query("*IDN?").startswith("Vendor")
+    assert s.query_block("BLK0?") == b"\x80\xff\x00abc"  # #0 block with high bytes
+    s.close()
+    srv.close()

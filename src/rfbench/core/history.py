@@ -94,14 +94,17 @@ class ResultsStore:
 
 
 def yield_stats(entries: Iterable[RunEntry]) -> dict[str, Any]:
-    """Pass / fail counts; for serials tested more than once only the latest run counts."""
+    """Pass / fail counts; for serials tested more than once only the latest run counts.
+    Stopped runs (operator abort) say nothing about the unit and are left out."""
     latest: dict[str, RunEntry] = {}
-    runs = list(entries)
+    every = list(entries)
+    runs = [e for e in every if e.verdict != "STOPPED"]
     for e in sorted(runs, key=lambda e: e.started_at):
         latest[e.serial or str(e.path)] = e
     units = list(latest.values())
     passed = sum(1 for e in units if e.verdict == "PASS")
-    return {"runs": len(runs), "units": len(units), "passed": passed, "failed": len(units) - passed,
+    return {"runs": len(every), "stopped": len(every) - len(runs), "units": len(units), "passed": passed,
+            "failed": len(units) - passed,
             "yield_pct": (100.0 * passed / len(units)) if units else None,
             "first_pass_pct": _first_pass(runs)}
 

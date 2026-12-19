@@ -25,6 +25,9 @@ class Spectrogram:
     column_s: float
     #: Frequency of each bin relative to the centre (Hz).
     offsets_hz: np.ndarray
+    #: Time of the left edge of the first column (s). Overlapped short recordings put each
+    #: column at its frame's centre, so the image starts a little after 0.
+    t0_s: float = 0.0
 
 
 def _window(nfft: int) -> tuple[np.ndarray, float]:
@@ -55,12 +58,14 @@ def spectrogram(iq: np.ndarray, sample_rate_hz: float, nfft: int = 1024, columns
     if frames_total <= columns:
         # Few frames: one frame per column, overlapped to fill the columns.
         cols = max(1, min(columns, n - nfft + 1))
-        starts = np.linspace(0, n - nfft, cols).astype(np.int64)
+        hop = (n - nfft) / (cols - 1) if cols > 1 else float(nfft)  # exact (fractional) spacing
+        starts = np.round(np.arange(cols) * hop).astype(np.int64) if cols > 1 else np.zeros(1, np.int64)
         idx = starts[:, None] + np.arange(nfft)[None, :]
         p = _frame_power(iq[idx].astype(np.complex64), w, norm)
-        hop = (starts[1] - starts[0]) if cols > 1 else nfft
+        # Column i is centred on frame i's centre (start_i + nfft/2).
+        t0 = (nfft / 2 - hop / 2) / sample_rate_hz
         return Spectrogram(10 * np.log10(p + 1e-30).astype(np.float32), starts / sample_rate_hz,
-                           hop / sample_rate_hz, offsets)
+                           hop / sample_rate_hz, offsets, t0)
     per_col = frames_total // columns
     cols = frames_total // per_col
     out = np.empty((cols, nfft), dtype=np.float64)

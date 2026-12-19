@@ -173,6 +173,8 @@ def set_value(step: dict, path: str, value: Any) -> None:
             g["pulse"] = False
         elif not isinstance(g.get("pulse"), dict):
             g["pulse"] = {"on": "10us", "period": "100us"}
+        else:
+            g["pulse"].pop("enabled", None)  # {"enabled": false} would keep it off
         return
     if path == "generator.rf":
         g = step.setdefault("generator", {})

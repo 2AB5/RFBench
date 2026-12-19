@@ -131,3 +131,14 @@ def test_session_v2_round_trip_and_v1_compat(tmp_path):
           "generators": [{"address": "sim-generator"}]}
     old = Session.from_dict(v1)
     assert not old.analyzers[0].corrections.active and old.generators[0].pulse is None
+
+
+def test_headers_with_s21_and_units():
+    t = CorrectionTable.parse("Freq (GHz), S21 (dB)\n1, -3\n2, -4.5")
+    assert t.points == [(1e9, 3.0), (2e9, 4.5)]  # S21 header: gain, negated to loss
+    t = CorrectionTable.parse("frequency [MHz]; loss\n100; 0.4\n1000; 1.3")
+    assert t.loss_db(1e9) == pytest.approx(1.3) and t.points[0][0] == 100e6
+    t = CorrectionTable.parse("Freq (GHz), loss\n1.5G, 2")  # an explicit unit wins over the header
+    assert t.points[0][0] == 1.5e9
+    with pytest.raises(ValueError, match="line 1"):
+        CorrectionTable.parse("1G, abc")  # a broken first data line is an error, not a header

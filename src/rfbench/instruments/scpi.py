@@ -41,13 +41,31 @@ class SocketTransport:
     def __init__(self, host: str, port: int = DEFAULT_PORT, timeout_s: float = 10.0):
         self.host, self.port = host, port
         self._timeout_s = timeout_s
-        try:
-            self.sock = socket.create_connection((host, port), timeout=min(timeout_s, 5.0))
-        except OSError as exc:
-            raise InstrumentError(f"cannot reach {host}:{port}: {exc}") from exc
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sock.settimeout(timeout_s)
         self._buf = bytearray()
+        #: Set when a read timed out: a late reply may still arrive and must never be taken as
+        #: the answer to the next query, so the next command goes over a fresh connection.
+        self._stale = False
+        self.sock = self._connect()
+
+    def _connect(self) -> socket.socket:
+        try:
+            sock = socket.create_connection((self.host, self.port), timeout=min(self._timeout_s, 5.0))
+        except OSError as exc:
+            raise InstrumentError(f"cannot reach {self.host}:{self.port}: {exc}") from exc
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        sock.settimeout(self._timeout_s)
+        return sock
+
+    def reconnect(self) -> None:
+        """New TCP connection: whatever the instrument still sends goes to the old one."""
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+        self._buf.clear()
+        self._stale = False
+        self.sock = self._connect()
+        log.info("SCPI %s:%s: reconnected after a timeout", self.host, self.port)
 
     @property
     def timeout_s(self) -> float:
@@ -59,6 +77,8 @@ class SocketTransport:
         self.sock.settimeout(value)
 
     def write(self, text: str) -> None:
+        if self._stale:
+            self.reconnect()
         try:
             self.sock.sendall(text.encode("ascii", "replace") + b"\n")
         except OSError as exc:
@@ -68,6 +88,7 @@ class SocketTransport:
         try:
             chunk = self.sock.recv(1 << 16)
         except socket.timeout:
+            self._stale = True
             raise InstrumentError(f"{self.host}: no answer within {self._timeout_s:g} s", transient=True) from None
         except OSError as exc:
             raise InstrumentError(f"read from {self.host} failed: {exc}", transient=True) from exc
@@ -98,8 +119,13 @@ class SocketTransport:
         if first != b"#":
             raise InstrumentError(f"expected a binary block, got {first + bytes(self._buf[:20])!r}")
         ndig = int(self._take(1))
-        if ndig == 0:  # indefinite length: until the newline
-            return self.read_line().encode("latin-1")
+        if ndig == 0:  # indefinite length: until the newline (IEEE 488.2 #0 blocks end with it)
+            while b"\n" not in self._buf:
+                self._fill()
+            i = self._buf.index(b"\n")
+            data = bytes(self._buf[:i])
+            del self._buf[:i + 1]
+            return data
         length = int(self._take(ndig))
         data = self._take(length)
         if not self._buf:  # the terminator may still be on its way
@@ -156,17 +182,24 @@ class VisaTransport:
         except Exception as exc:  # noqa: BLE001
             raise InstrumentError(f"VISA write failed: {exc}", transient=True) from exc
 
+    def _failed(self, exc: Exception) -> InstrumentError:
+        try:
+            self.inst.clear()  # device clear: drops a late reply so the next query stays in step
+        except Exception:  # noqa: BLE001
+            pass
+        return InstrumentError(f"VISA read failed: {exc}", transient=True)
+
     def read_line(self) -> str:
         try:
             return self.inst.read().rstrip("\r\n")
         except Exception as exc:  # noqa: BLE001
-            raise InstrumentError(f"VISA read failed: {exc}", transient=True) from exc
+            raise self._failed(exc) from exc
 
     def read_block(self) -> bytes:
         try:
             raw = self.inst.read_raw()
         except Exception as exc:  # noqa: BLE001
-            raise InstrumentError(f"VISA read failed: {exc}", transient=True) from exc
+            raise self._failed(exc) from exc
         raw = raw.lstrip()
         if raw[:1] != b"#":
             raise InstrumentError(f"expected a binary block, got {raw[:20]!r}")
@@ -226,6 +259,18 @@ class ScpiSession:
             reply = self.t.read_line()
             self._log("<", reply)
             return reply
+
+    def try_query(self, command: str, timeout_s: float = 2.0) -> str | None:
+        """Query that may legitimately get no reply (e.g. probing for an option): None on timeout."""
+        with self._lock:
+            old = self.t.timeout_s
+            self.t.timeout_s = timeout_s
+            try:
+                return self.query(command)
+            except InstrumentError:
+                return None
+            finally:
+                self.t.timeout_s = old
 
     def query_float(self, command: str) -> float:
         text = self.query(command)

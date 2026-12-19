@@ -105,3 +105,20 @@ def test_spectrum_and_envelope():
     assert np.all(pk >= avg - 0.01)  # float32 FFT noise far below the tone
     t, mx, mean = iqview.envelope(iq, fs, points=1000)
     assert len(t) == 1000 and np.allclose(mean, -20, atol=0.01)
+
+
+def test_short_recording_spectrogram_time_axis():
+    """Columns sit at their frame centres, so a burst is drawn where it is."""
+    fs = 10e6
+    for n, nfft in ((10_000, 8192), (20_000, 4096), (50_000, 1024)):
+        iq = np.full(n, 1e-4, dtype=np.complex64)
+        burst = int(0.5 * n)
+        iq[burst:burst + 50] = 1.0
+        sg = iqview.spectrogram(iq, fs, nfft=nfft, columns=600)
+        dc = int(np.argmin(np.abs(sg.offsets_hz)))
+        col = int(np.argmax(sg.db[:, dc]))
+        t_col = sg.t0_s + (col + 0.5) * sg.column_s  # centre of the brightest column
+        assert t_col == pytest.approx(burst / fs, abs=nfft / fs / 2 + sg.column_s)
+        # The image spans the recording (minus half a frame at each end).
+        span_end = sg.t0_s + sg.db.shape[0] * sg.column_s
+        assert span_end == pytest.approx(n / fs - nfft / fs / 2 + sg.column_s / 2, rel=0.02)
