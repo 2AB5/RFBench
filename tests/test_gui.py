@@ -292,3 +292,55 @@ def test_corrections_and_session_state(qapp, tmp_path):
 
     run_in_qt(qapp, scenario)
     assert errors == []
+
+
+def test_iq_viewer_sigmf(qapp, tmp_path):
+    import numpy as np
+
+    from rfbench.core import iqfile
+    from rfbench.instruments.base import IQCapture
+    from rfbench.gui.main_window import MainWindow
+
+    fs, n = 10e6, 200_000
+    t = np.arange(n) / fs
+    gate = ((t + 13e-6) % 100e-6) < 10e-6
+    cap = IQCapture((0.1 * gate).astype(np.complex64) + 1e-6, fs, 2.4e9, bandwidth_hz=8e6, source="sim")
+    meta = iqfile.save_sigmf(cap, tmp_path / "in")
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        win.select("__iqview__")
+        v = win.iq_viewer
+        await v.open(meta)
+        assert v.image.image.shape[0] == 1024 and "dBm" in v.info["units"].text()
+        await v._annotate_pulses()
+        assert v.table.rowCount() == 200  # 20 ms at a 100 us period
+        v.region.setRegion((0.0, 5e-3))
+        v.ed_label.setText("first half")
+        v.add_annotation()
+        assert v.table.rowCount() == 201
+        v.ed_author.setText("bench")
+        out = v.save(tmp_path / "out.sigmf")
+        back = iqfile.load(out)
+        assert len(back.annotations) == 201 and back.meta["core:author"] == "bench"
+        assert {a.get("core:label") for a in back.annotations} >= {"first half", "pulse 1"}
+        part = iqfile.load(v.save_selection(tmp_path / "part"))
+        assert len(part.iq) == 50_000
+        assert all(a["core:sample_start"] + a["core:sample_count"] <= 50_000 for a in part.annotations)
+        # From an analyzer's Time / pulse tab, with its pulse report as annotations.
+        _, sa = await win.connect_instrument("sim-analyzer:SA5")
+        sa.time_view.show_capture(cap)
+        for _ in range(50):
+            await asyncio.sleep(0.05)
+            if sa.time_view.report is not None:
+                break
+        v.from_analyzer()
+        await asyncio.sleep(0.5)
+        assert v.rec.annotations and v.lbl_title.text().startswith("Capture from")
+        win.close()
+
+    run_in_qt(qapp, scenario)
+    assert errors == []

@@ -682,7 +682,7 @@ class TimeView(QWidget):
         stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(self.capture.timestamp))
         path, filt = QFileDialog.getSaveFileName(
             self, "Save IQ capture", f"capture-{stamp}.sigmf-meta",
-            "SigMF recording (*.sigmf-meta);;WAV, stereo I/Q (*.wav);;NumPy (*.npy)")
+            "SigMF recording (*.sigmf-meta);;SigMF archive (*.sigmf);;WAV, stereo I/Q (*.wav);;NumPy (*.npy)")
         if not path:
             return
         if path.endswith(".wav") or "WAV" in filt:
@@ -691,7 +691,10 @@ class TimeView(QWidget):
             out = Path(path if path.endswith(".npy") else path + ".npy")
             np.save(out, self.capture.iq)
         else:
-            out = iqfile.save_sigmf(self.capture, path)
+            if "archive" in filt and not path.endswith(".sigmf"):
+                path = path.removesuffix(".sigmf-meta") + ".sigmf"
+            anns = iqfile.pulse_annotations(self.report, self.capture) if self.report is not None else None
+            out = iqfile.save_sigmf(self.capture, path, annotations=anns)
         self.status.emit(f"Saved {out}")
         log.info("Saved IQ capture %s (%d samples)", out, len(self.capture))
 

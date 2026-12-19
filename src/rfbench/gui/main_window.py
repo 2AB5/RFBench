@@ -121,6 +121,10 @@ class MainWindow(QMainWindow):
                                              lambda: [c for c, _ in self.analyzers.values()])
         self.pulse_calc_view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
         self.stack.addWidget(self.pulse_calc_view)
+        from .iq_viewer import IQViewer
+        self.iq_viewer = IQViewer(lambda: [(c.title, v.time_view) for c, v in self.analyzers.values()])
+        self.iq_viewer.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        self.stack.addWidget(self.iq_viewer)
         right.addWidget(self.stack, 1)
         self.log_view = LogView()
         self.log_view.setObjectName("Log")
@@ -191,7 +195,8 @@ class MainWindow(QMainWindow):
         v.addSpacing(14)
         v.addWidget(label("Tools", "eyebrow"))
         self.tool_cards: dict[str, QPushButton] = {}
-        for key, text in (("__sequence__", "Test sequence"), ("__pulsecalc__", "Pulse calculator")):
+        for key, text in (("__sequence__", "Test sequence"), ("__pulsecalc__", "Pulse calculator"),
+                          ("__iqview__", "IQ recordings")):
             b = button(text, icon_name="log", variant="ghost", on_click=lambda _=False, k=key: self.select(k))
             b.setStyleSheet("text-align: left; padding-left: 8px;")
             b.setCheckable(True)
@@ -264,6 +269,8 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.sequence_view)
         elif key == "__pulsecalc__":
             self.stack.setCurrentWidget(self.pulse_calc_view)
+        elif key == "__iqview__":
+            self.stack.setCurrentWidget(self.iq_viewer)
         elif key in self.analyzers:
             self.stack.setCurrentWidget(self.analyzers[key][1])
             self._last["analyzer"] = key
@@ -344,6 +351,8 @@ class MainWindow(QMainWindow):
                                          "Run generator / analyzer steps with pass/fail limits and save a report")
         self.act_pulsecalc = self._action("Pulse calculator…", lambda: self.select("__pulsecalc__"), None,
                                           "Duty cycle, average power and the spectrum / zero-span readings to expect")
+        self.act_iqview = self._action("IQ recordings…", lambda: self.select("__iqview__"), "Ctrl+I",
+                                       "View, annotate and save SigMF and other IQ recordings")
         m = self.menuBar().addMenu("&File")
         for a in (self.act_open, self.act_save, self.act_restore, None, self.act_csv, self.act_img,
                   self.act_shot, self.act_state, None, self.act_quit):
@@ -353,7 +362,7 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Measure")
         for a in (self.act_run, self.act_single, self.act_peak, None, self.act_run_all, self.act_stop_all, None,
-                  self.act_sequence, self.act_pulsecalc):
+                  self.act_sequence, self.act_pulsecalc, self.act_iqview):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Generator")
         m.addAction(self.act_rf_toggle)
