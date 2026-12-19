@@ -77,11 +77,13 @@ class Session:
     notes: str = ""
     #: Mixer page: {"config", "rf_hz", "level_dbm", "if": address, "lo": address}; None = unused.
     mixer: dict[str, Any] | None = None
+    #: VNAs: [{"address", "settings"}].
+    vnas: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": SESSION_VERSION, "app": "rfbench", "notes": self.notes,
                 "analyzers": [a.to_dict() for a in self.analyzers],
-                "generators": [g.to_dict() for g in self.generators], "mixer": self.mixer}
+                "generators": [g.to_dict() for g in self.generators], "mixer": self.mixer, "vnas": self.vnas}
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Session":
@@ -90,7 +92,7 @@ class Session:
             raise ValueError(f"session file version {version} is newer than this app ({SESSION_VERSION})")
         return cls([AnalyzerEntry.from_dict(a) for a in d.get("analyzers", [])],
                    [GeneratorEntry.from_dict(g) for g in d.get("generators", [])], d.get("notes", ""),
-                   d.get("mixer"))
+                   d.get("mixer"), list(d.get("vnas") or []))
 
     def save(self, path: str | Path) -> Path:
         return save_json(self.to_dict(), path)

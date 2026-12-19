@@ -1,8 +1,8 @@
 # RFBench
 
 Desktop app and Python API for RF bench instruments: Signal Hound spectrum analyzers and
-vector signal generators, and Vaunix Lab Brick signal generators. Windows, Linux
-(x86-64, Raspberry Pi) and macOS.
+vector signal generators, Vaunix Lab Brick signal generators, and SCPI signal generators and
+vector network analyzers. Windows, Linux (x86-64, Raspberry Pi) and macOS.
 
 | Instrument | Type | Connection |
 |---|---|---|
@@ -10,6 +10,8 @@ vector signal generators, and Vaunix Lab Brick signal generators. Windows, Linux
 | Signal Hound SM435B / SM200 (SM435C, SM200C over 10GbE) | Spectrum analyzer, up to 43.5 GHz | USB 3.0, Ethernet |
 | Signal Hound VSG60A | Vector signal generator, 30 MHz - 6 GHz | USB 3.0 |
 | Vaunix BLX / LMS (e.g. BLX-403-20) | CW / pulsed signal generator | USB, Ethernet |
+| SCPI signal generators (Keysight, R&S, Rigol, Siglent ...) | CW / pulsed signal generator | LAN, VISA |
+| SCPI VNAs: Keysight ENA / PNA, Copper Mountain, Siglent, R&S ZNx, LibreVNA, HAROGIC | Vector network analyzer | LAN, VISA |
 
 Simulated instruments are included, so everything can be tried without hardware.
 
@@ -22,11 +24,17 @@ Simulated instruments are included, so everything can be tried without hardware.
 - Generators: CW, AM, FM, FSK, PSK, QAM, chirp, multitone, noise, IQ file playback (SigMF,
   WAV, CSV, NumPy); pulse modulation; frequency / level sweeps and lists, measured by an
   analyzer at each step.
-- Test sequences with pass/fail limits and HTML / PDF / CSV reports.
+- Test bench: sequences built in a step editor (or JSON), operator prompts, DUT serial
+  numbers, run history with yield, production mode, HTML / PDF / CSV reports.
+- Corrections: cable / attenuator / amplifier loss tables (CSV or Touchstone) on analyzers and
+  generators, so readings and levels refer to the DUT.
+- Mixer mode: an IF generator and an LO generator driven as one generator at RF.
+- VNA: S-parameter sweeps, markers, Touchstone export, S21 straight into a loss table.
+- SCPI console for any LAN / VISA instrument.
 - Pulse calculator: expected spectrum peak and zero-span power for a pulsed carrier.
 - Remote bench: run `rfbench-server` on the computer the instruments are plugged into
   (e.g. a Raspberry Pi) and control them from another PC.
-- IQ recording (SigMF) and trace / plot export.
+- IQ recordings: SigMF viewer with spectrogram and annotations; trace / plot export.
 
 ## Download
 
@@ -47,6 +55,10 @@ The vendor libraries are not included. Copy them into the `sdk` folder next to t
 
 Vaunix control uses [py-vaunix](https://github.com/2AB5/py-vaunix). On Linux, build the
 Vaunix libraries with `packaging/linux/build_vaunix.sh path/to/BLX_SDK.zip`.
+
+SCPI instruments need no vendor library: LAN instruments use a raw socket (port 5025 by
+default). For USB, GPIB or serial SCPI instruments, install `pyvisa` and `pyvisa-py` (or a
+system VISA) and give the VISA resource string as the address.
 
 ## Run from source
 

@@ -344,5 +344,54 @@ class GeneratorController(_Base):
         super().shutdown()
 
 
+class VnaController(_Base):
+    """Async front-end for a vector network analyzer."""
+
+    def __init__(self, driver, **kwargs: Any):
+        super().__init__(driver, **kwargs)
+        self.settings = driver.settings
+
+    @classmethod
+    def from_address(cls, address: DeviceAddress | str, **kwargs: Any) -> "VnaController":
+        from ..instruments.vna import VectorNetworkAnalyzer
+        driver = registry.create(address)
+        if not isinstance(driver, VectorNetworkAnalyzer):
+            raise ValueError(f"{address} is not a vector network analyzer")
+        return cls(driver, **kwargs)
+
+    @property
+    def capabilities(self):
+        return self.driver.capabilities
+
+    async def configure(self, settings) -> Any:
+        self.settings = await self.worker.call(self.driver.configure, settings,
+                                               timeout_s=self.timeouts.configure_s, name="configure")
+        return self.settings
+
+    async def update(self, **changes: Any):
+        return await self.configure(replace(self.settings, **changes))
+
+    async def measure(self):
+        """One sweep: :class:`~rfbench.instruments.vna.SParams`."""
+        s = self.settings
+        timeout = 30.0 + 3.0 * s.points / max(s.ifbw_hz, 1.0) * max(1, len(s.params))
+        return await self.worker.call(self.driver.measure, timeout_s=timeout, retry=NO_RETRY, name="measure")
+
+    def start_continuous(self, on_data: Callable[[Any], None], on_error: Callable[[BaseException], None]) -> None:
+        self.worker.start_loop(self.driver.measure, on_data, on_error, interval_s=0.0, retry=self.retry)
+
+    def stop_continuous(self) -> None:
+        self.worker.stop_loop()
+
+    @property
+    def running(self) -> bool:
+        return self.worker.looping
+
+    def state(self) -> dict[str, Any]:
+        return {"address": str(self.address), "connected": self.connected,
+                "info": self.info.to_dict() if self.info else None, "settings": self.settings.to_dict(),
+                "running": self.running}
+
+
 def iq_peak(iq: np.ndarray) -> float:
     return float(np.max(np.abs(iq))) if len(iq) else 0.0

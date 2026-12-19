@@ -31,6 +31,7 @@ class NotConnectedError(InstrumentError):
 class Kind(str, Enum):
     ANALYZER = "analyzer"
     GENERATOR = "generator"
+    VNA = "vna"
 
 
 @dataclass(frozen=True)

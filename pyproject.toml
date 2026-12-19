@@ -23,6 +23,11 @@ gui = [
     "pyqtgraph>=0.13.7",
     "qasync>=0.27",
 ]
+visa = [
+    # USB / GPIB / serial SCPI instruments (LAN instruments need nothing extra).
+    "pyvisa>=1.13",
+    "pyvisa-py>=0.7",
+]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",

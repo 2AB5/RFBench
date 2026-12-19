@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 from ..sdk import SdkError, SdkNotFoundError
 from .base import DeviceAddress, DeviceInfo, SignalGenerator, SpectrumAnalyzer
+from .scpi_sg import ScpiGenerator
+from .vna import ScpiVna, SimVna, VectorNetworkAnalyzer
 from .bb60 import BB60Analyzer
 from .sim import SimAnalyzer, SimBlxGenerator, SimGenerator
 from .sm import SMAnalyzer
@@ -15,7 +17,7 @@ from .vsg60 import VSG60Generator
 
 log = logging.getLogger(__name__)
 
-DRIVERS: dict[str, type[SpectrumAnalyzer] | type[SignalGenerator]] = {
+DRIVERS: dict[str, type[SpectrumAnalyzer] | type[SignalGenerator] | type[VectorNetworkAnalyzer]] = {
     "bb60": BB60Analyzer,
     "sm": SMAnalyzer,
     "vsg60": VSG60Generator,
@@ -23,10 +25,13 @@ DRIVERS: dict[str, type[SpectrumAnalyzer] | type[SignalGenerator]] = {
     "vaunix": VaunixGenerator,
     "sim-generator": SimGenerator,
     "sim-blx": SimBlxGenerator,
+    "scpi-sg": ScpiGenerator,
+    "vna": ScpiVna,
+    "sim-vna": SimVna,
 }
 
 HARDWARE_DRIVERS = ("bb60", "sm", "vsg60", "vaunix")
-SIM_DRIVERS = ("sim-analyzer", "sim-generator", "sim-blx")
+SIM_DRIVERS = ("sim-analyzer", "sim-generator", "sim-blx", "sim-vna")
 
 
 @dataclass
@@ -57,12 +62,12 @@ def discover(include_sim: bool = True, drivers: tuple[str, ...] | None = None) -
     return result
 
 
-def create(address: DeviceAddress | str) -> SpectrumAnalyzer | SignalGenerator:
+def create(address: DeviceAddress | str) -> SpectrumAnalyzer | SignalGenerator | VectorNetworkAnalyzer:
     """Driver instance for ``address`` (not opened yet)."""
     if isinstance(address, str):
         address = DeviceAddress.parse(address)
     aliases = {"sim": "sim-analyzer", "bb60d": "bb60", "sm435": "sm", "sm435b": "sm", "vsg60a": "vsg60", "blx": "vaunix",
-               "lms": "vaunix", "blx403": "vaunix"}
+               "lms": "vaunix", "blx403": "vaunix", "scpi": "scpi-sg", "sg": "scpi-sg"}
     driver = aliases.get(address.driver, address.driver)
     if driver == "sim-analyzer" and address.label in ("generator", "sg"):
         driver = "sim-generator"
