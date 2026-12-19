@@ -7,7 +7,7 @@ from rfbench.core.export import load_trace_csv, save_json, save_trace_csv, save_
 from rfbench.core.measurements import (
     TraceMode, TraceProcessor, channel_power_dbm, find_peaks, level_at, occupied_bandwidth,
 )
-from rfbench.core.session import AnalyzerEntry, GeneratorEntry, Session
+from rfbench.core.session import SESSION_VERSION, AnalyzerEntry, GeneratorEntry, Session
 from rfbench.core.waveforms import WaveformSpec
 from rfbench.instruments.base import AnalyzerSettings, DeviceAddress, Detector, Trace
 from rfbench.units import format_freq, nice_rbw, parse_value
@@ -95,7 +95,7 @@ def test_session_round_trip(tmp_path):
     assert back.analyzers[0].address == DeviceAddress("sm", serial=1234)
     assert back.analyzers[0].settings.detector == Detector.AVERAGE
     assert back.generators[0].waveform.params["order"] == 64
-    assert json.loads(path.read_text())["version"] == 1
+    assert json.loads(path.read_text())["version"] == SESSION_VERSION
 
 
 def test_save_json_handles_numpy(tmp_path):

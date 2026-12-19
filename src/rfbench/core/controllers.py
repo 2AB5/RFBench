@@ -21,6 +21,7 @@ from ..instruments.base import (
     AnalyzerSettings, DeviceAddress, DeviceInfo, InstrumentError, SignalGenerator, SpectrumAnalyzer,
     Trace,
 )
+from .corrections import Corrections
 from .waveforms import Waveform, WaveformSpec, build, pulsed
 from .worker import NO_RETRY, InstrumentWorker, RetryPolicy
 
@@ -104,6 +105,8 @@ class AnalyzerController(_Base):
     def __init__(self, driver: SpectrumAnalyzer, **kwargs: Any):
         super().__init__(driver, **kwargs)
         self.settings = driver.settings
+        #: Path loss to the DUT; traces and IQ captures are returned referred to the DUT.
+        self.corrections = Corrections()
 
     @classmethod
     def from_address(cls, address: DeviceAddress | str, **kwargs: Any) -> "AnalyzerController":
@@ -128,7 +131,8 @@ class AnalyzerController(_Base):
 
     async def sweep(self) -> Trace:
         """One sweep with the current settings."""
-        return await self.worker.call(self.driver.sweep, timeout_s=self.timeouts.sweep_s, name="sweep")
+        trace = await self.worker.call(self.driver.sweep, timeout_s=self.timeouts.sweep_s, name="sweep")
+        return self.corrections.apply_trace(trace)
 
     async def sweeps(self, count: int) -> list[Trace]:
         return [await self.sweep() for _ in range(count)]
@@ -140,13 +144,17 @@ class AnalyzerController(_Base):
     async def capture_iq(self, center_hz: float, sample_rate_hz: float, n_samples: int, **kwargs: Any):
         """Capture IQ (time domain). Sweeps resume with the current settings afterwards."""
         timeout = self.timeouts.sweep_s + n_samples / max(sample_rate_hz, 1.0) * 4
-        return await self.worker.call(self.driver.capture_iq, center_hz, sample_rate_hz, n_samples,
-                                      timeout_s=timeout, retry=NO_RETRY, name="capture_iq", **kwargs)
+        cap = await self.worker.call(self.driver.capture_iq, center_hz, sample_rate_hz, n_samples,
+                                     timeout_s=timeout, retry=NO_RETRY, name="capture_iq", **kwargs)
+        return self.corrections.apply_iq(cap)
 
     def start_continuous(self, on_trace: Callable[[Trace], None],
                          on_error: Callable[[BaseException], None], interval_s: float = 0.0) -> None:
         """Sweep continuously. Callbacks run on the worker thread."""
-        self.worker.start_loop(self.driver.sweep, on_trace, on_error, interval_s=interval_s,
+        def deliver(trace: Trace) -> None:
+            on_trace(self.corrections.apply_trace(trace))
+
+        self.worker.start_loop(self.driver.sweep, deliver, on_error, interval_s=interval_s,
                                retry=self.retry)
 
     def stop_continuous(self) -> None:
@@ -159,7 +167,8 @@ class AnalyzerController(_Base):
     def state(self) -> dict[str, Any]:
         return {"address": str(self.address), "connected": self.connected,
                 "info": self.info.to_dict() if self.info else None,
-                "settings": self.settings.to_dict(), "running": self.running}
+                "settings": self.settings.to_dict(), "running": self.running,
+                "corrections": self.corrections.to_dict()}
 
 
 class GeneratorController(_Base):
@@ -173,6 +182,8 @@ class GeneratorController(_Base):
         #: "peak": level = power at |IQ| = 1 (instrument native). "average": mean output power.
         self.level_reference = "peak"
         self.requested_level_dbm = driver.state.level_dbm
+        #: Path loss to the DUT: the instrument is set this much higher than the requested level.
+        self.corrections = Corrections()
 
     @classmethod
     def from_address(cls, address: DeviceAddress | str, **kwargs: Any) -> "GeneratorController":
@@ -195,7 +206,11 @@ class GeneratorController(_Base):
         return dbm
 
     async def set_frequency(self, hz: float) -> float:
-        return await self.worker.call(self.driver.set_frequency, hz, name="set_frequency")
+        before = self.corrections.at(self.driver.state.frequency_hz)
+        applied = await self.worker.call(self.driver.set_frequency, hz, name="set_frequency")
+        if abs(self.corrections.at(applied) - before) > 1e-4:
+            await self.set_level(self.requested_level_dbm)  # keep the level at the DUT constant
+        return applied
 
     async def set_level(self, dbm: float, reference: str | None = None) -> float:
         """Set the output level. With ``reference="average"`` and a modulated waveform the
@@ -206,8 +221,10 @@ class GeneratorController(_Base):
                 raise ValueError("reference must be 'peak' or 'average'")
             self.level_reference = reference
         self.requested_level_dbm = dbm
-        native = await self.worker.call(self.driver.set_level, self._native_level(dbm), name="set_level")
-        return native - (self._native_level(dbm) - dbm)
+        loss = self.corrections.at(self.driver.state.frequency_hz)
+        target = self._native_level(dbm) + loss
+        native = await self.worker.call(self.driver.set_level, target, name="set_level")
+        return native - (target - dbm)
 
     async def set_rf(self, on: bool) -> None:
         await self.worker.call(self.driver.set_rf_output, on, name="rf_on" if on else "rf_off")
@@ -278,6 +295,9 @@ class GeneratorController(_Base):
 
     async def run_hw_list(self, steps: list[tuple[float, float | None]], dwell_s: float, repeat: bool) -> None:
         """Instrument-timed frequency list (e.g. Vaunix BLX sequence, up to 50 steps)."""
+        if self.corrections.active:
+            steps = [(f, (self.requested_level_dbm if lvl is None else lvl) + self.corrections.at(f))
+                     for f, lvl in steps]
         await self.worker.call(self.driver.run_hw_list, steps, dwell_s, repeat, name="run_hw_list")
 
     async def stop_hw_list(self) -> None:
@@ -310,7 +330,8 @@ class GeneratorController(_Base):
                   "info": self.info.to_dict() if self.info else None,
                   "level_reference": self.level_reference, "requested_level_dbm": self.requested_level_dbm,
                   "waveform": self.waveform.spec.to_dict() if self.waveform else None,
-                  "waveform_papr_db": round(self.waveform.papr_db, 3) if self.waveform else None})
+                  "waveform_papr_db": round(self.waveform.papr_db, 3) if self.waveform else None,
+                  "corrections": self.corrections.to_dict()})
         return s
 
     def shutdown(self) -> None:
