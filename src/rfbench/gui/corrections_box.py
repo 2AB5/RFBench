@@ -135,6 +135,11 @@ class CorrectionsBox(Section):
         if self.corr.active:
             self.set_expanded(True)
 
+    def refresh_and_emit(self) -> None:
+        """After the Corrections object was changed elsewhere (e.g. a VNA added a table)."""
+        self.refresh()
+        self.changed.emit()
+
     def update_readout(self) -> None:
         if not self.corr.active:
             self.lbl_now.setText("No correction applied")

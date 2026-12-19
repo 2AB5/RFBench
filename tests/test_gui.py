@@ -438,3 +438,69 @@ def test_bench_editor_production_history_and_mixer(qapp, tmp_path):
 
     run_in_qt(qapp, scenario, timeout=90)
     assert errors == []
+
+
+def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
+    from scpi_fake import FakeScpi
+
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+    fake_sg = FakeScpi("Keysight Technologies,N5183B,MY1,B.01")
+    fake_vna = FakeScpi("Harogic,VNB-60,335B37863435,1.6.5", kind="vna")
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        sa_ctl, sa = await win.connect_instrument("sim-analyzer:SA6")
+        vctl, vv = await win.connect_instrument("sim-vna")
+        assert "sim-vna" in win.vnas
+        vv.ed_start.setValue(800e6, emit=True)
+        vv.ed_stop.setValue(1.2e9, emit=True)
+        await asyncio.sleep(0.4)
+        vv.single()
+        for _ in range(60):
+            await asyncio.sleep(0.05)
+            if vv.data is not None:
+                break
+        assert vv.data is not None and vv.data.freqs_hz[0] == pytest.approx(800e6)
+        vv.marker_search("max")
+        assert "S21" in vv.lbl_marker.text()
+        vv.marker_search("bw3")
+        assert "BW" in vv.lbl_marker.text()
+        assert vv.save_touchstone(str(tmp_path / "f.s2p")).exists()
+        targets = win._loss_targets()
+        title, corr, refresh = next(t for t in targets if t[0].startswith("Analyzer"))
+        vv.send_loss(corr, refresh, title)
+        assert sa_ctl.corrections.active and sa_ctl.corrections.tables[-1].name == "VNA S21"
+        assert sa.corr_box.list.count() == 1
+        vv.cb_format.setCurrentIndex(vv.cb_format.findData("delay"))
+        # SCPI VNA (HAROGIC dialect) and SCPI generator over TCP.
+        hctl, _ = await win.connect_instrument(f"vna@{fake_vna.target}")
+        assert hctl.info.extra["dialect"] == "harogic"
+        sg_ctl, sg = await win.connect_instrument(f"scpi-sg@{fake_sg.target}")
+        sg.ed_freq.setValue(3e9, emit=True)
+        await asyncio.sleep(0.3)
+        assert fake_sg.state["FREQ"] == 3e9
+        # SCPI console.
+        win.select("__scpi__")
+        con = win.scpi_console
+        await con.connect(fake_sg.target)
+        assert await con._send("FREQ?") == "3000000000"
+        await con._send("POW -7")
+        assert fake_sg.state["POW"] == -7
+        assert "connected: Keysight" in con.log_view.toPlainText()
+        con.disconnect()
+        state = win.current_session().to_dict()
+        assert any(v["address"] == "sim-vna" for v in state["vnas"])
+        await win.disconnect_all()
+        assert not win.vnas
+        win.close()
+
+    try:
+        run_in_qt(qapp, scenario, timeout=90)
+    finally:
+        fake_sg.close()
+        fake_vna.close()
+    assert errors == []

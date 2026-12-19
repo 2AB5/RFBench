@@ -16,16 +16,18 @@ from PySide6.QtWidgets import (
 
 from .. import APP_NAME, __version__
 from ..core import export
-from ..core.controllers import AnalyzerController, GeneratorController
+from ..core.controllers import AnalyzerController, GeneratorController, VnaController
 from ..core.measurements import TraceMode
 from ..units import format_freq
 from ..core.corrections import Corrections
 from ..core.session import AnalyzerEntry, GeneratorEntry, Session
 from ..instruments import registry
 from ..instruments.base import DeviceAddress, SignalGenerator, SpectrumAnalyzer
+from ..instruments.vna import VectorNetworkAnalyzer
 from ..sdk import bb_api, sm_api, vsg_api
 from . import tasks
 from .analyzer_view import AnalyzerView
+from .vna_view import VnaView
 from .device_dialog import DeviceDialog
 from .generator_view import GeneratorView
 from . import theme
@@ -92,6 +94,7 @@ class MainWindow(QMainWindow):
         self.resize(1480, 920)
         self.analyzers: dict[str, tuple[AnalyzerController, AnalyzerView]] = {}
         self.generators: dict[str, tuple[GeneratorController, GeneratorView]] = {}
+        self.vnas: dict[str, tuple[VnaController, VnaView]] = {}
         self.cards: dict[str, NavCard] = {}
         self._selected: str | None = None
         self._last = {"analyzer": None, "generator": None}
@@ -126,6 +129,10 @@ class MainWindow(QMainWindow):
         self.mixer_view = MixerView(lambda: [(c.title, c) for c, _ in self.generators.values() if c.connected])
         self.mixer_view.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
         self.stack.addWidget(self.mixer_view)
+        from .scpi_console import ScpiConsole
+        self.scpi_console = ScpiConsole()
+        self.scpi_console.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        self.stack.addWidget(self.scpi_console)
         from .iq_viewer import IQViewer
         self.iq_viewer = IQViewer(lambda: [(c.title, v.time_view) for c, v in self.analyzers.values()])
         self.iq_viewer.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
@@ -201,7 +208,7 @@ class MainWindow(QMainWindow):
         v.addWidget(label("Tools", "eyebrow"))
         self.tool_cards: dict[str, QPushButton] = {}
         for key, text in (("__sequence__", "Test sequence"), ("__pulsecalc__", "Pulse calculator"),
-                          ("__mixer__", "Mixer"), ("__iqview__", "IQ recordings")):
+                          ("__mixer__", "Mixer"), ("__iqview__", "IQ recordings"), ("__scpi__", "SCPI console")):
             b = button(text, icon_name="log", variant="ghost", on_click=lambda _=False, k=key: self.select(k))
             b.setStyleSheet("text-align: left; padding-left: 8px;")
             b.setCheckable(True)
@@ -216,6 +223,7 @@ class MainWindow(QMainWindow):
         menu.addAction("Spectrum analyzer", lambda: self._add_sim("sim-analyzer"))
         menu.addAction("Vector signal generator (VSG60A-like)", lambda: self._add_sim("sim-generator"))
         menu.addAction("CW generator with pulse (BLX-like)", lambda: self._add_sim("sim-blx"))
+        menu.addAction("Vector network analyzer", lambda: self._add_sim("sim-vna"))
         sim.setMenu(menu)
         v.addWidget(sim)
         v.addSpacing(8)
@@ -257,7 +265,7 @@ class MainWindow(QMainWindow):
     def _add_card(self, key: str, ctl, kind: str) -> None:
         info = ctl.info
         where = info.extra.get("connection") if info and info.extra else None
-        sub = f"{'Analyzer' if kind == 'analyzer' else 'Generator'} · {where or (info.address if info else key)}"
+        sub = f"{ {'analyzer': 'Analyzer', 'vna': 'VNA'}.get(kind, 'Generator')} · {where or (info.address if info else key)}"
         card = NavCard(key, ctl.title, sub, kind, self.select, lambda k: tasks.run(self._disconnect(k), f"Disconnect {k}"))
         self.cards[key] = card
         self.empty_rail.setVisible(False)
@@ -274,6 +282,8 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.sequence_view)
         elif key == "__pulsecalc__":
             self.stack.setCurrentWidget(self.pulse_calc_view)
+        elif key == "__scpi__":
+            self.stack.setCurrentWidget(self.scpi_console)
         elif key == "__mixer__":
             self.stack.setCurrentWidget(self.mixer_view)
         elif key == "__iqview__":
@@ -284,6 +294,8 @@ class MainWindow(QMainWindow):
         elif key in self.generators:
             self.stack.setCurrentWidget(self.generators[key][1])
             self._last["generator"] = key
+        elif key in self.vnas:
+            self.stack.setCurrentWidget(self.vnas[key][1])
         else:
             self.stack.setCurrentWidget(self.placeholder)
 
@@ -300,6 +312,12 @@ class MainWindow(QMainWindow):
                 st = ctl.driver.state
                 card.readout.setText(f"{format_freq(st.frequency_hz)} · {st.level_dbm:.1f} dBm")
                 card.led.set_state("rf" if st.rf_on else "ok")
+        for key, (ctl, view) in self.vnas.items():
+            card = self.cards.get(key)
+            if card:
+                s = ctl.settings
+                card.readout.setText(f"{format_freq(s.start_hz)} – {format_freq(s.stop_hz)} · {s.points} pts")
+                card.led.set_state("busy" if ctl.running else "ok")
 
     def _fit_to_screen(self) -> None:
         """Keep the whole window (and the RF OFF button) on screen."""
@@ -358,6 +376,8 @@ class MainWindow(QMainWindow):
                                          "Run generator / analyzer steps with pass/fail limits and save a report")
         self.act_pulsecalc = self._action("Pulse calculator…", lambda: self.select("__pulsecalc__"), None,
                                           "Duty cycle, average power and the spectrum / zero-span readings to expect")
+        self.act_scpi = self._action("SCPI console…", lambda: self.select("__scpi__"), None,
+                                     "Send SCPI commands to any LAN / VISA instrument")
         self.act_mixer = self._action("Mixer…", lambda: self.select("__mixer__"), None,
                                       "Drive an IF and an LO generator as one generator at RF")
         self.act_iqview = self._action("IQ recordings…", lambda: self.select("__iqview__"), "Ctrl+I",
@@ -371,7 +391,7 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Measure")
         for a in (self.act_run, self.act_single, self.act_peak, None, self.act_run_all, self.act_stop_all, None,
-                  self.act_sequence, self.act_pulsecalc, self.act_mixer, self.act_iqview):
+                  self.act_sequence, self.act_pulsecalc, self.act_mixer, self.act_iqview, self.act_scpi):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Generator")
         m.addAction(self.act_rf_toggle)
@@ -387,7 +407,7 @@ class MainWindow(QMainWindow):
 
     # ---- connecting --------------------------------------------------------------------
     def connected_keys(self) -> set[str]:
-        return set(self.analyzers) | set(self.generators)
+        return set(self.analyzers) | set(self.generators) | set(self.vnas)
 
     def open_device_dialog(self) -> None:
         dlg = DeviceDialog(self.connected_keys(), self)
@@ -409,9 +429,11 @@ class MainWindow(QMainWindow):
             return None
         self.statusBar().showMessage(f"Connecting {key}… (USB analyzers can take up to 20 s)")
         if isinstance(driver, SpectrumAnalyzer):
-            ctl: AnalyzerController | GeneratorController = AnalyzerController(driver)
+            ctl: AnalyzerController | GeneratorController | VnaController = AnalyzerController(driver)
         elif isinstance(driver, SignalGenerator):
             ctl = GeneratorController(driver)
+        elif isinstance(driver, VectorNetworkAnalyzer):
+            ctl = VnaController(driver)
         else:  # pragma: no cover
             raise TypeError(type(driver))
         try:
@@ -428,6 +450,12 @@ class MainWindow(QMainWindow):
             view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
             self.analyzers[key] = (ctl, view)
             kind = "analyzer"
+        elif isinstance(ctl, VnaController):
+            await ctl.configure(ctl.settings)
+            view = VnaView(ctl, loss_targets=self._loss_targets)
+            view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
+            self.vnas[key] = (ctl, view)
+            kind = "vna"
         else:
             view = GeneratorView(ctl, analyzers=self._analyzer_choices)
             view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
@@ -441,6 +469,17 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Connected {info.title}", 5000)
         return ctl, view
 
+    def _loss_targets(self):
+        """Where a VNA's S21 can go as a loss table: (title, Corrections, refresh)."""
+        out = [(f"Analyzer: {c.title}", c.corrections, v.corr_box.refresh_and_emit)
+               for c, v in self.analyzers.values()]
+        out += [(f"Generator: {c.title}", c.corrections, v.corr_box.refresh_and_emit)
+                for c, v in self.generators.values()]
+        if self.mixer_view.up is not None:
+            mv = self.mixer_view
+            out.append(("Mixer conversion loss", mv.config.conversion_loss, mv.loss_box.refresh_and_emit))
+        return out
+
     def _analyzer_choices(self):
         """(title, controller, view) of connected analyzers, for generator sweeps."""
         return [(c.title, c, v) for c, v in self.analyzers.values() if c.connected]
@@ -452,6 +491,9 @@ class MainWindow(QMainWindow):
         elif key in self.generators:
             ctl, view = self.generators.pop(key)
             view.sweep.stop()
+        elif key in self.vnas:
+            ctl, view = self.vnas.pop(key)
+            view.stop()
         else:
             return
         card = self.cards.pop(key, None)
@@ -474,7 +516,7 @@ class MainWindow(QMainWindow):
         log.info("Disconnected %s", key)
 
     async def disconnect_all(self) -> None:
-        for key in list(self.analyzers) + list(self.generators):
+        for key in list(self.analyzers) + list(self.generators) + list(self.vnas):
             await self._disconnect(key)
 
     # ---- commands ------------------------------------------------------------------------
@@ -559,6 +601,8 @@ class MainWindow(QMainWindow):
                                                sweep=view.sweep.source(), pulse=view.pulse_state(),
                                                corrections=Corrections.from_dict(ctl.corrections.to_dict())))
         s.mixer = self.mixer_view.session_state()
+        s.vnas = [{"address": str(c.info.address if c.info else c.address), "settings": c.settings.to_dict()}
+                  for c, _ in self.vnas.values()]
         return s
 
     def _save_session(self) -> None:
@@ -603,6 +647,13 @@ class MainWindow(QMainWindow):
                 await view.restore_pulse(entry.pulse)
                 if entry.sweep:
                     view.sweep.load_source(entry.sweep)  # restored, not started
+        for entry in session.vnas:
+            from ..instruments.vna import VnaSettings
+            key = entry.get("address", "")
+            pair = self.vnas.get(key) or await self._connect_quietly(DeviceAddress.parse(key))
+            if pair:
+                ctl, view = pair
+                view._load(await ctl.configure(VnaSettings.from_dict(entry.get("settings") or {})))
         if session.mixer:
             self.mixer_view.restore(session.mixer)
         log.info("Session loaded (%d analyzers, %d generators)", len(session.analyzers), len(session.generators))
@@ -666,7 +717,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
         try:
-            if self.analyzers or self.generators:
+            if self.analyzers or self.generators or self.vnas:
                 self.current_session().save(app_data_dir() / "last_session.json")
         except Exception:  # noqa: BLE001
             log.exception("Could not save last session")
@@ -679,8 +730,13 @@ class MainWindow(QMainWindow):
         for ctl, view in list(self.generators.values()):
             view.sweep.stop()
             ctl.shutdown()  # switches RF off first
+        for ctl, view in list(self.vnas.values()):
+            view.btn_run.blockSignals(True)
+            ctl.shutdown()
+        self.scpi_console.disconnect() if self.scpi_console.session is not None else None
         self.analyzers.clear()
         self.generators.clear()
+        self.vnas.clear()
         super().closeEvent(event)
 
 

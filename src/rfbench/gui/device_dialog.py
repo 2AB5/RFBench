@@ -85,6 +85,8 @@ class DeviceDialog(QDialog):
         self.cb_net = QComboBox()
         self.cb_net.addItem("Signal Hound SM200C / SM435C (10 GbE)", "sm")
         self.cb_net.addItem("Vaunix BLX (Ethernet)", "vaunix")
+        self.cb_net.addItem("Signal generator (SCPI: Keysight, R&S, Rigol, Siglent …)", "scpi-sg")
+        self.cb_net.addItem("Vector network analyzer (SCPI)", "vna")
         self.cb_net.currentIndexChanged.connect(self._net_kind_changed)
         self.ed_ip = QLineEdit(SM_DEFAULT_ADDR)
         self.sp_port = QSpinBox()
@@ -96,7 +98,19 @@ class DeviceDialog(QDialog):
         f.addRow(label("IP address", "muted"), self.ed_ip)
         f.addRow(label("Port", "muted"), self.sp_port)
         f.addRow(label("Host NIC", "muted"), self.ed_nic)
+        self.cb_dialect = QComboBox()
+        self.cb_dialect.addItem("Detect from *IDN?", "")
+        for key, text in (("ena", "Keysight ENA / Copper Mountain / Siglent"), ("pna", "Keysight PNA / E5080"),
+                          ("znx", "R&S ZNB / ZNL / ZNA"), ("librevna", "LibreVNA"), ("harogic", "HAROGIC VNStudio"),
+                          ("keysight", "Keysight / Agilent generator"), ("rs", "R&S generator"),
+                          ("generic", "Generic SCPI generator")):
+            self.cb_dialect.addItem(text, key)
+        f.addRow(label("Commands", "muted"), self.cb_dialect)
         f.addRow(button("Add to list", icon_name="plus", on_click=self._add_network))
+        f.addRow(label("SCPI instruments: give the IP (raw socket, port 5025 unless changed) or a VISA resource "
+                       "such as USB0::0x0957::0x1F01::MY123::INSTR in the address field (VISA needs pyvisa).",
+                       "faint", wrap=True))
+        self._net_kind_changed()
         return w
 
     def _remote_tab(self) -> QWidget:
@@ -125,11 +139,19 @@ class DeviceDialog(QDialog):
         return w
 
     def _net_kind_changed(self) -> None:
-        is_sm = self.cb_net.currentData() == "sm"
-        self.sp_port.setEnabled(is_sm)
+        kind = self.cb_net.currentData()
+        is_sm, is_scpi = kind == "sm", kind in ("scpi-sg", "vna")
+        self.sp_port.setEnabled(is_sm or is_scpi)
         self.ed_nic.setEnabled(is_sm)
+        if not hasattr(self, "cb_dialect"):
+            return
+        self.cb_dialect.setEnabled(is_scpi)
+        if is_scpi and self.sp_port.value() == SM_DEFAULT_PORT:
+            self.sp_port.setValue(5025)
+        elif is_sm and self.sp_port.value() == 5025:
+            self.sp_port.setValue(SM_DEFAULT_PORT)
         if not is_sm and self.ed_ip.text() == SM_DEFAULT_ADDR:
-            self.ed_ip.setText("192.168.100.10")
+            self.ed_ip.setText("192.168.100.10" if kind == "vaunix" else "")
 
     # ---- actions -------------------------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802
@@ -203,6 +225,15 @@ class DeviceDialog(QDialog):
         if self.cb_net.currentData() == "sm":
             addr = DeviceAddress("sm", host=ip, port=self.sp_port.value(), label=self.ed_nic.text().strip() or None)
             info = DeviceInfo(addr, Kind.ANALYZER, "Signal Hound", "SM (network)", serial=ip)
+        elif self.cb_net.currentData() in ("scpi-sg", "vna"):
+            drv = self.cb_net.currentData()
+            kind = Kind.VNA if drv == "vna" else Kind.GENERATOR
+            dialect = self.cb_dialect.currentData() or None
+            if "::" in ip:  # VISA resource
+                addr = DeviceAddress(drv, label=ip)
+            else:
+                addr = DeviceAddress(drv, host=ip, port=self.sp_port.value(), label=dialect)
+            info = DeviceInfo(addr, kind, "SCPI", "VNA (SCPI)" if drv == "vna" else "Generator (SCPI)", serial=ip)
         else:
             addr = DeviceAddress("vaunix", host=ip)
             info = DeviceInfo(addr, Kind.GENERATOR, "Vaunix", "BLX (Ethernet)", serial=ip)
@@ -220,7 +251,8 @@ class DeviceDialog(QDialog):
         self.table.setRowCount(len(unique))
         for row, (d, src) in enumerate(unique):
             where = "connected" if str(d.address) in self.connected else src
-            values = ["Analyzer" if d.kind == Kind.ANALYZER else "Generator", d.model, str(d.address), where]
+            values = [{Kind.ANALYZER: "Analyzer", Kind.VNA: "VNA"}.get(d.kind, "Generator"), d.model, str(d.address),
+                      where]
             for col, text in enumerate(values):
                 item = QTableWidgetItem(text)
                 if str(d.address) in self.connected:
