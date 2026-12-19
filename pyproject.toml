@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rfbench"
-version = "0.5.0"
+version = "0.6.0"
 description = "Desktop control of Signal Hound BB60D / SM435B spectrum analyzers and VSG60A signal generators"
 readme = "README.md"
 requires-python = ">=3.12"
