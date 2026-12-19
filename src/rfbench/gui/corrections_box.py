@@ -19,6 +19,8 @@ HELP = {
                 "Traces, markers, limits and IQ captures are shown at the DUT.",
     "generator": "Loss between the generator output and the DUT (positive = loss, negative = gain). "
                  "The level you set is the level at the DUT; the instrument is set higher by the loss.",
+    "mixer": "Mixer conversion loss versus RF frequency (positive = loss). The IF generator is set this much "
+             "higher than the RF level you ask for.",
 }
 
 
@@ -65,11 +67,12 @@ class CorrectionsBox(Section):
 
     changed = Signal()
 
-    def __init__(self, corrections: Corrections, role: str, frequency: Callable[[], float], parent=None):
-        super().__init__("Corrections", expanded=False, parent=parent)
+    def __init__(self, corrections: Corrections, role: str, frequency: Callable[[], float], parent=None,
+                 title: str = "Corrections"):
+        super().__init__(title, expanded=False, parent=parent)
         self.corr = corrections
         self._frequency = frequency
-        self.chk_on = QCheckBox("Apply corrections")
+        self.chk_on = QCheckBox("Apply conversion loss" if role == "mixer" else "Apply corrections")
         self.chk_on.setToolTip(HELP[role])
         self.chk_on.toggled.connect(self._on_enabled)
         self.add(self.chk_on)

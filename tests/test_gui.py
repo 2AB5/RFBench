@@ -344,3 +344,97 @@ def test_iq_viewer_sigmf(qapp, tmp_path):
 
     run_in_qt(qapp, scenario)
     assert errors == []
+
+
+def test_bench_editor_production_history_and_mixer(qapp, tmp_path):
+    import json
+
+    from PySide6.QtWidgets import QMessageBox
+
+    from rfbench.core.session import Session
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        sa_ctl, _ = await win.connect_instrument("sim-analyzer:SA8")
+        sg_ctl, _ = await win.connect_instrument("sim-generator:SG8")
+        blx_ctl, _ = await win.connect_instrument("sim-blx:BLX8")
+        win.select("__sequence__")
+        sv = win.sequence_view
+        sv.set_results_dir(tmp_path / "results")
+        # Build a sequence with the form editor; the JSON follows.
+        sv.new_sequence()
+        ed = sv.steps
+        ed.list.setCurrentRow(0)
+        ed.add_step("generator")
+        ed._set(1, "generator.frequency", "915M")
+        ed._set(1, "generator.level", "-20")
+        ed.add_step("wait")
+        ed.add_step("measure")
+        for path, value in (("center", "915M"), ("span", "1M"), ("min", "-21"), ("max", "-19")):
+            ed._set(3, path, value)
+        ed._set(3, "name", "Output level")
+        seq = json.loads(sv.editor.toPlainText())
+        assert [list(s)[0] for s in seq["steps"]] == ["prompt", "generator", "wait", "measure", "rf"]
+        assert seq["steps"][1]["generator"]["level"] == -20 and seq["steps"][3]["name"] == "Output level"
+        assert "OK" in sv.lbl_check.text()
+        # JSON edits flow back into the step list.
+        seq["steps"][2]["wait"] = "50ms"
+        sv.editor.setPlainText(json.dumps(seq))
+        assert ed.list.item(2).text().strip().endswith("Wait 50ms")
+        sv.refresh_instruments()
+        sv.cb_sg.setCurrentIndex(sv.cb_sg.findText(sg_ctl.title))
+        # Production mode: serial in, prompt answered, PASS out, saved.
+        sv.ed_model.setText("LNA-1")
+        sv.btn_prod.setChecked(True)
+        assert sv.production
+        sv.run()  # no serial yet: refused
+        assert sv.runner is None
+        for serial in ("SN001", "SN002"):
+            sv.ed_p_serial.setText(serial)
+            sv.run()
+            for _ in range(100):
+                await asyncio.sleep(0.05)
+                if sv._prompt_box is not None:  # the operator presses Continue
+                    sv._prompt_box.done(QMessageBox.Ok)
+                if sv.runner is None and sv.result is not None and sv.result.dut.get("serial") == serial:
+                    break
+            assert sv.result.verdict == "PASS", [(r.name, r.value_text()) for r in sv.result.results]
+        assert sv.lbl_p_verdict.text() == "PASS" and "2 passed" in sv.lbl_p_counts.text()
+        assert sv.ed_p_serial.text() == ""
+        sv.btn_prod.setChecked(False)
+        sv.res_tabs.setCurrentIndex(1)
+        assert sv.history.rowCount() == 2 and sv.history.item(0, 1).text() == "SN002"
+        assert "yield 100.0 %" in sv.lbl_stats.text()
+        # Mixer page: VSG as IF, BLX as LO.
+        win.select("__mixer__")
+        mv = win.mixer_view
+        mv.refresh_instruments()
+        assert mv.cb_if.currentData() is sg_ctl and mv.cb_lo.currentData() is blx_ctl
+        mv.ed_rf.setValue(12e9)
+        mv._changed()
+        mv.sp_level.setValue(-25)
+        await asyncio.sleep(0.6)
+        assert blx_ctl.driver.state.frequency_hz == pytest.approx(11e9)
+        assert sg_ctl.driver.state.frequency_hz == pytest.approx(1e9)
+        assert "11 GHz" in mv.out["lo"].text()
+        mv.btn_rf.setChecked(True)
+        await asyncio.sleep(0.4)
+        assert blx_ctl.driver.state.rf_on and sg_ctl.driver.state.rf_on
+        mv.btn_rf.setChecked(False)
+        await asyncio.sleep(0.3)
+        sv.refresh_instruments()
+        assert sv.cb_sg.findText(mv.up.title) > 0  # sequences can drive the mixer
+        state = win.current_session().to_dict()
+        assert state["mixer"]["config"]["if_hz"] == 1e9
+        mv.cb_side.setCurrentIndex(1)
+        await win.load_session(Session.from_dict(state))
+        assert mv.cb_side.currentData() == "upper" and mv.up is not None
+        win.close()
+
+    run_in_qt(qapp, scenario, timeout=90)
+    assert errors == []

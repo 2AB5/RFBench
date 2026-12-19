@@ -113,7 +113,8 @@ class MainWindow(QMainWindow):
         from .sequence_view import SequenceView
         self.sequence_view = SequenceView(
             lambda: [(c.title, c) for c, _ in self.analyzers.values() if c.connected],
-            lambda: [(c.title, c) for c, _ in self.generators.values() if c.connected])
+            lambda: [(c.title, c) for c, _ in self.generators.values() if c.connected]
+            + ([(self.mixer_view.up.title, self.mixer_view.up)] if self.mixer_view.up is not None else []))
         self.sequence_view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
         self.stack.addWidget(self.sequence_view)
         from .pulse_calc_view import PulseCalcView
@@ -121,6 +122,10 @@ class MainWindow(QMainWindow):
                                              lambda: [c for c, _ in self.analyzers.values()])
         self.pulse_calc_view.status.connect(lambda m: self.statusBar().showMessage(m, 5000))
         self.stack.addWidget(self.pulse_calc_view)
+        from .mixer_view import MixerView
+        self.mixer_view = MixerView(lambda: [(c.title, c) for c, _ in self.generators.values() if c.connected])
+        self.mixer_view.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        self.stack.addWidget(self.mixer_view)
         from .iq_viewer import IQViewer
         self.iq_viewer = IQViewer(lambda: [(c.title, v.time_view) for c, v in self.analyzers.values()])
         self.iq_viewer.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
@@ -196,7 +201,7 @@ class MainWindow(QMainWindow):
         v.addWidget(label("Tools", "eyebrow"))
         self.tool_cards: dict[str, QPushButton] = {}
         for key, text in (("__sequence__", "Test sequence"), ("__pulsecalc__", "Pulse calculator"),
-                          ("__iqview__", "IQ recordings")):
+                          ("__mixer__", "Mixer"), ("__iqview__", "IQ recordings")):
             b = button(text, icon_name="log", variant="ghost", on_click=lambda _=False, k=key: self.select(k))
             b.setStyleSheet("text-align: left; padding-left: 8px;")
             b.setCheckable(True)
@@ -269,6 +274,8 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentWidget(self.sequence_view)
         elif key == "__pulsecalc__":
             self.stack.setCurrentWidget(self.pulse_calc_view)
+        elif key == "__mixer__":
+            self.stack.setCurrentWidget(self.mixer_view)
         elif key == "__iqview__":
             self.stack.setCurrentWidget(self.iq_viewer)
         elif key in self.analyzers:
@@ -351,6 +358,8 @@ class MainWindow(QMainWindow):
                                          "Run generator / analyzer steps with pass/fail limits and save a report")
         self.act_pulsecalc = self._action("Pulse calculator…", lambda: self.select("__pulsecalc__"), None,
                                           "Duty cycle, average power and the spectrum / zero-span readings to expect")
+        self.act_mixer = self._action("Mixer…", lambda: self.select("__mixer__"), None,
+                                      "Drive an IF and an LO generator as one generator at RF")
         self.act_iqview = self._action("IQ recordings…", lambda: self.select("__iqview__"), "Ctrl+I",
                                        "View, annotate and save SigMF and other IQ recordings")
         m = self.menuBar().addMenu("&File")
@@ -362,7 +371,7 @@ class MainWindow(QMainWindow):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Measure")
         for a in (self.act_run, self.act_single, self.act_peak, None, self.act_run_all, self.act_stop_all, None,
-                  self.act_sequence, self.act_pulsecalc, self.act_iqview):
+                  self.act_sequence, self.act_pulsecalc, self.act_mixer, self.act_iqview):
             m.addSeparator() if a is None else m.addAction(a)
         m = self.menuBar().addMenu("&Generator")
         m.addAction(self.act_rf_toggle)
@@ -460,6 +469,8 @@ class MainWindow(QMainWindow):
             await ctl.disconnect()
         finally:
             ctl.worker.shutdown()
+        if isinstance(ctl, GeneratorController):
+            self.mixer_view.refresh_instruments()  # drop a mixer that used this generator
         log.info("Disconnected %s", key)
 
     async def disconnect_all(self) -> None:
@@ -547,6 +558,7 @@ class MainWindow(QMainWindow):
                                                ctl.requested_level_dbm, ctl.level_reference, spec,
                                                sweep=view.sweep.source(), pulse=view.pulse_state(),
                                                corrections=Corrections.from_dict(ctl.corrections.to_dict())))
+        s.mixer = self.mixer_view.session_state()
         return s
 
     def _save_session(self) -> None:
@@ -591,6 +603,8 @@ class MainWindow(QMainWindow):
                 await view.restore_pulse(entry.pulse)
                 if entry.sweep:
                     view.sweep.load_source(entry.sweep)  # restored, not started
+        if session.mixer:
+            self.mixer_view.restore(session.mixer)
         log.info("Session loaded (%d analyzers, %d generators)", len(session.analyzers), len(session.generators))
 
     async def _connect_quietly(self, address: DeviceAddress):
