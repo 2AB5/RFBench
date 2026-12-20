@@ -57,3 +57,14 @@ jobs:
           python 04_frequency_response.py --sim --points 5
           python 05_two_analyzers.py --sim
           python 06_generator_sweep.py --sim --measure sim-analyzer --points 4 --dwell 0.02
+          python 07_loss_corrections.py --sim
+          python 08_test_sequence.py --sim --serial CI-1
+          python 09_pulse_to_sigmf.py --sim
+          python 10_mixer.py --sim --dwell 0.02
+          python 10_mixer.py --sim --sideband lower --rf 12G --dwell 0.02
+          python 11_scpi_basics.py --sim
+          python 12_scpi_generator.py --sim --dwell 0.02
+          python 13_vna_sweep.py --sim
+          python 13_vna_sweep.py --demo-scpi
+          python 14_vna_cable_to_corrections.py --sim
+          python 15_scpi_script.py --sim

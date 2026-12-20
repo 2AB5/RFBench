@@ -91,8 +91,9 @@ async def main():
 asyncio.run(main())
 ```
 
-More in `examples/`. Use `sim-analyzer` and `sim-generator` as addresses to run them
-without hardware.
+More in [`examples/`](examples/README.md): corrections, test sequences with history, pulse
+analysis to SigMF, mixer mode, and SCPI (raw commands, SCPI generators, VNAs, command scripts).
+Every example runs without hardware with `--sim`.
 
 ## Tests
 
