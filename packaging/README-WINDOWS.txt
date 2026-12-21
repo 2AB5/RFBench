@@ -2,6 +2,8 @@ RF Bench - Windows release
 ==========================
 
 1. Unzip this folder anywhere (for example C:\Tools\RFBench). Keep all files together.
+   (Or use RFBench-<version>-win64-setup.exe instead: it installs without admin rights,
+   adds a Start menu entry, and keeps the "sdk" DLLs when you update or uninstall.)
 
 2. Copy the Signal Hound x64 DLLs into the "sdk" folder next to RFBench.exe:
      bb_api.dll + ftd2xx.dll   (BB60D)

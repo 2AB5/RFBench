@@ -1,0 +1,22 @@
+RF Bench is installed.
+
+Signal Hound instruments (BB60D, SM435B / SM200, VSG60A)
+  Copy the Signal Hound x64 DLLs into the "sdk" folder of the installation
+  (Start menu -> "RF Bench SDK folder"):
+      bb_api.dll + ftd2xx.dll   (BB60D)
+      sm_api.dll                (SM435B / SM200)
+      vsg_api.dll               (VSG60A)
+  They come with the free Signal Hound SDK. If Spike or the VSG software is
+  installed, RF Bench also finds them in C:\Program Files\Signal Hound\...
+  The DLLs need the Microsoft Visual C++ 2015-2022 x64 runtime (vc_redist.x64.exe),
+  which PCs with Signal Hound software normally already have.
+
+Vaunix BLX / LMS
+  Copy the Vaunix DLLs into "sdk" too: vnx_fmsynth64.dll (USB), VNX_Eth_BLX64.dll (Ethernet).
+
+SCPI instruments (VNAs, signal generators over LAN) need nothing extra.
+
+The DLLs in "sdk" are kept when you update RF Bench or uninstall it.
+
+No hardware yet? Instruments -> Simulated instrument.
+Generators always connect with RF OFF; F12 switches every generator off.

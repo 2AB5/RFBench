@@ -41,6 +41,11 @@ Simulated instruments are included, so everything can be tried without hardware.
 Packages for Windows, Linux x86-64, Linux arm64 (Raspberry Pi) and macOS are on the
 [Releases](../../releases) page. Each archive has a README with the setup steps.
 
+On Windows, either run `RFBench-<version>-win64-setup.exe` (installs for your user without
+admin rights, Start menu entry, uninstaller; your `sdk` DLLs are kept on updates) or unzip
+`RFBench-<version>-win64.zip` anywhere. Both are unsigned, so Windows SmartScreen may ask
+for confirmation the first time (More info → Run anyway).
+
 ## Vendor libraries
 
 The vendor libraries are not included. Copy them into the `sdk` folder next to the app

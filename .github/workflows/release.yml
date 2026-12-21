@@ -179,12 +179,54 @@ jobs:
           echo "file=$out" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      - name: Installer (Windows)
+        id: installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y | Out-Null }
+          $v = "${{ steps.package.outputs.version }}"
+          & $iscc /Q "/DAppVersion=$v" "/DSourceDir=$PWD\dist\RFBench" "/DOutputDir=$PWD" packaging\rfbench.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $setup = "RFBench-$v-win64-setup.exe"
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          "$hash  $setup" | Set-Content -Encoding ascii "$setup.sha256"
+          "file=$setup" >> $env:GITHUB_OUTPUT
+
+      - name: Test the installer (install, self-test, update, uninstall)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = "${{ steps.installer.outputs.file }}"
+          $dir = "$env:RUNNER_TEMP\RFBenchTestInstall"   # Start-Process does not quote spaces
+          $opts = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', "/DIR=$dir")
+          $p = Start-Process -FilePath ".\$setup" -ArgumentList ($opts + "/LOG=$env:RUNNER_TEMP\setup1.log") -Wait -PassThru
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\setup1.log" -Tail 40; throw "install failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\RFBench.exe")) { throw "RFBench.exe not installed" }
+          Set-Content "$dir\sdk\user_vendor.dll" "stand-in for a vendor DLL"
+          python .github/run_selftest.py "$dir\RFBench.exe" "$env:RUNNER_TEMP\selftest-installed.json"
+          if ($LASTEXITCODE) { throw "self-test of the installed app failed" }
+          # Installing again (an update) must keep the user's DLLs.
+          $p = Start-Process -FilePath ".\$setup" -ArgumentList ($opts + "/LOG=$env:RUNNER_TEMP\setup2.log") -Wait -PassThru
+          if ($p.ExitCode) { throw "re-install failed: $($p.ExitCode)" }
+          if (-not (Test-Path "$dir\sdk\user_vendor.dll")) { throw "update removed the sdk DLLs" }
+          $p = Start-Process -FilePath "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          for ($i = 0; $i -lt 30 -and (Test-Path "$dir\RFBench.exe"); $i++) { Start-Sleep -Seconds 1 }  # runs from a temp copy
+          if (Test-Path "$dir\RFBench.exe") { throw "uninstall left RFBench.exe" }
+          if (-not (Test-Path "$dir\sdk\user_vendor.dll")) { throw "uninstall removed the sdk DLLs" }
+          "installer OK: install, self-test, update and uninstall"
+
       - name: Upload to the release
         if: needs.prepare.outputs.tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ needs.prepare.outputs.tag }}" "${{ steps.package.outputs.file }}" "${{ steps.package.outputs.file }}.sha256" --clobber
+        run: |
+          files=("${{ steps.package.outputs.file }}" "${{ steps.package.outputs.file }}.sha256")
+          setup="${{ steps.installer.outputs.file }}"
+          [ -n "$setup" ] && files+=("$setup" "$setup.sha256")
+          gh release upload "${{ needs.prepare.outputs.tag }}" "${files[@]}" --clobber
 
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch'
@@ -194,6 +236,7 @@ jobs:
           path: |
             ${{ steps.package.outputs.file }}
             ${{ steps.package.outputs.file }}.sha256
+            RFBench-*-win64-setup.exe*
 
   publish:
     needs: [prepare, build]
