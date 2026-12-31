@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..instruments import registry
 from ..instruments.base import DeviceAddress, DeviceInfo, Kind
+from ..instruments.harogic import ETH_DEFAULT_PORT as HAROGIC_ETH_PORT
 from ..remote.protocol import DEFAULT_PORT
 from ..sdk import search_dirs
 from ..sdk.sm_api import SM_DEFAULT_ADDR, SM_DEFAULT_PORT
@@ -84,6 +85,7 @@ class DeviceDialog(QDialog):
         f.setContentsMargins(0, 10, 0, 0)
         self.cb_net = QComboBox()
         self.cb_net.addItem("Signal Hound SM200C / SM435C (10 GbE)", "sm")
+        self.cb_net.addItem("HAROGIC NX series (Ethernet, experimental)", "harogic")
         self.cb_net.addItem("Vaunix BLX (Ethernet)", "vaunix")
         self.cb_net.addItem("Signal generator (SCPI: Keysight, R&S, Rigol, Siglent …)", "scpi-sg")
         self.cb_net.addItem("Vector network analyzer (SCPI)", "vna")
@@ -141,17 +143,20 @@ class DeviceDialog(QDialog):
     def _net_kind_changed(self) -> None:
         kind = self.cb_net.currentData()
         is_sm, is_scpi = kind == "sm", kind in ("scpi-sg", "vna")
-        self.sp_port.setEnabled(is_sm or is_scpi)
+        is_harogic = kind == "harogic"
+        self.sp_port.setEnabled(is_sm or is_scpi or is_harogic)
         self.ed_nic.setEnabled(is_sm)
         if not hasattr(self, "cb_dialect"):
             return
         self.cb_dialect.setEnabled(is_scpi)
         if is_scpi and self.sp_port.value() == SM_DEFAULT_PORT:
             self.sp_port.setValue(5025)
-        elif is_sm and self.sp_port.value() == 5025:
+        elif is_sm and self.sp_port.value() in (5025, HAROGIC_ETH_PORT):
             self.sp_port.setValue(SM_DEFAULT_PORT)
+        elif is_harogic:
+            self.sp_port.setValue(HAROGIC_ETH_PORT)
         if not is_sm and self.ed_ip.text() == SM_DEFAULT_ADDR:
-            self.ed_ip.setText("192.168.100.10" if kind == "vaunix" else "")
+            self.ed_ip.setText({"vaunix": "192.168.100.10", "harogic": "192.168.1.100"}.get(kind, ""))
 
     # ---- actions -------------------------------------------------------------------------
     def showEvent(self, event) -> None:  # noqa: N802
@@ -204,7 +209,7 @@ class DeviceDialog(QDialog):
 
     def _show_problems(self, problems: dict[str, str], prefix: str = "") -> None:
         """One short line; the full messages (library paths, hints) go in the tooltip."""
-        names = {"bb60": "BB60", "sm": "SM", "vsg60": "VSG60", "vaunix": "Vaunix"}
+        names = {"bb60": "BB60", "sm": "SM", "harogic": "HAROGIC", "vsg60": "VSG60", "vaunix": "Vaunix"}
         missing = [names.get(k, k) for k, msg in problems.items() if "not found" in msg or "Could not load" in msg]
         other = [names.get(k, k) for k in problems if names.get(k, k) not in missing]
         parts = [prefix] if prefix else []
@@ -225,6 +230,9 @@ class DeviceDialog(QDialog):
         if self.cb_net.currentData() == "sm":
             addr = DeviceAddress("sm", host=ip, port=self.sp_port.value(), label=self.ed_nic.text().strip() or None)
             info = DeviceInfo(addr, Kind.ANALYZER, "Signal Hound", "SM (network)", serial=ip)
+        elif self.cb_net.currentData() == "harogic":
+            addr = DeviceAddress("harogic", host=ip, port=self.sp_port.value())
+            info = DeviceInfo(addr, Kind.ANALYZER, "HAROGIC", "NX (Ethernet)", serial=ip)
         elif self.cb_net.currentData() in ("scpi-sg", "vna"):
             drv = self.cb_net.currentData()
             kind = Kind.VNA if drv == "vna" else Kind.GENERATOR

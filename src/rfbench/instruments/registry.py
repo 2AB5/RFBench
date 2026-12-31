@@ -10,6 +10,7 @@ from .base import DeviceAddress, DeviceInfo, SignalGenerator, SpectrumAnalyzer
 from .scpi_sg import ScpiGenerator
 from .vna import ScpiVna, SimVna, VectorNetworkAnalyzer
 from .bb60 import BB60Analyzer
+from .harogic import HarogicAnalyzer
 from .sim import SimAnalyzer, SimBlxGenerator, SimGenerator
 from .sm import SMAnalyzer
 from .vaunix import VaunixGenerator
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 DRIVERS: dict[str, type[SpectrumAnalyzer] | type[SignalGenerator] | type[VectorNetworkAnalyzer]] = {
     "bb60": BB60Analyzer,
     "sm": SMAnalyzer,
+    "harogic": HarogicAnalyzer,
     "vsg60": VSG60Generator,
     "sim-analyzer": SimAnalyzer,
     "vaunix": VaunixGenerator,
@@ -30,7 +32,7 @@ DRIVERS: dict[str, type[SpectrumAnalyzer] | type[SignalGenerator] | type[VectorN
     "sim-vna": SimVna,
 }
 
-HARDWARE_DRIVERS = ("bb60", "sm", "vsg60", "vaunix")
+HARDWARE_DRIVERS = ("bb60", "sm", "harogic", "vsg60", "vaunix")
 SIM_DRIVERS = ("sim-analyzer", "sim-generator", "sim-blx", "sim-vna")
 
 
@@ -67,7 +69,7 @@ def create(address: DeviceAddress | str) -> SpectrumAnalyzer | SignalGenerator |
     if isinstance(address, str):
         address = DeviceAddress.parse(address)
     aliases = {"sim": "sim-analyzer", "bb60d": "bb60", "sm435": "sm", "sm435b": "sm", "vsg60a": "vsg60", "blx": "vaunix",
-               "lms": "vaunix", "blx403": "vaunix", "scpi": "scpi-sg", "sg": "scpi-sg"}
+               "lms": "vaunix", "blx403": "vaunix", "htra": "harogic", "scpi": "scpi-sg", "sg": "scpi-sg"}
     driver = aliases.get(address.driver, address.driver)
     if driver == "sim-analyzer" and address.label in ("generator", "sg"):
         driver = "sim-generator"

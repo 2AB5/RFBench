@@ -1,13 +1,14 @@
 # RFBench
 
 Desktop app and Python API for RF bench instruments: Signal Hound spectrum analyzers and
-vector signal generators, Vaunix Lab Brick signal generators, and SCPI signal generators and
+vector signal generators, HAROGIC spectrum analyzers, Vaunix Lab Brick signal generators, and SCPI signal generators and
 vector network analyzers. Windows, Linux (x86-64, Raspberry Pi) and macOS.
 
 | Instrument | Type | Connection |
 |---|---|---|
 | Signal Hound BB60D / BB60C | Spectrum analyzer, 9 kHz - 6.4 GHz | USB 3.0 |
 | Signal Hound SM435B / SM200 (SM435C, SM200C over 10GbE) | Spectrum analyzer, up to 43.5 GHz | USB 3.0, Ethernet |
+| HAROGIC SAE / SAM / SAN / NX series (experimental) | Spectrum analyzer, 9 kHz - 4.5 to 40 GHz by model | USB, Ethernet |
 | Signal Hound VSG60A | Vector signal generator, 30 MHz - 6 GHz | USB 3.0 |
 | Vaunix BLX / LMS (e.g. BLX-403-20) | CW / pulsed signal generator | USB, Ethernet |
 | SCPI signal generators (Keysight, R&S, Rigol, Siglent ...) | CW / pulsed signal generator | LAN, VISA |

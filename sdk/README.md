@@ -28,3 +28,28 @@ You can also leave the DLLs where they are and point the app at them:
 
 On startup the app logs which DLL it loaded and its API version
 (Help → About also shows them).
+
+## HAROGIC spectrum analyzers (experimental)
+
+RF Bench uses HAROGIC's own Python wrapper, `htra_api.py`, and the HTRA API library from
+HAROGIC's SDK downloads (https://www.harogic.com, "Spectrum Analyzer SDK"). HAROGIC's
+software does not need to be running. Put the files in `sdk/harogic/` (or set
+`RFBENCH_HAROGIC_DIR` to their folder):
+
+**Windows**: copy the contents of HAROGIC's `SA_Python_Examples` folder: `htra_api.py`
+and its `HTRA_API\x64\htra_api\` folder (the DLLs). Install HAROGIC's USB driver as well.
+
+**Linux**: copy `htra_api.py` from `SA_Linux_Python_Examples`. For the library, either
+run HAROGIC's `install_htraapi_lib.sh` from `SA_Linux_API` (installs to `/opt/htraapi`
+and adds the USB rules), or copy `SA_Linux_API/htraapi/lib/x86_64` (or `aarch64`) to
+`sdk/harogic/htraapi/`.
+
+Addresses: `harogic` (first USB device), `harogic:1` (device number), and
+`harogic@192.168.1.100` for NX units on Ethernet (port 5000 unless given).
+
+The HTRA library keeps calibration data in a `CalFile` folder next to the running
+program (`RFBench.exe`, or the Python interpreter when run from source).
+
+Tested against a simulated device built from HAROGIC's SDK header
+(`tests/harogic_sim`), with API 0.55.100. Not yet tested on real hardware: please report
+what works.
