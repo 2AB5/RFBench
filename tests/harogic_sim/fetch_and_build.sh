@@ -20,6 +20,7 @@ fetch() {  # url name
   curl -fsSL --retry 4 --retry-delay 5 -o "$tmp/$2.zip" "$1/$2.zip"
   # exit status 1 = warnings only (HAROGIC's SG zips use backslashes, which unzip converts)
   unzip -q -o "$tmp/$2.zip" -d "$tmp/$2" || [ $? -eq 1 ]
+  chmod -R u+rwX "$tmp/$2"  # some of HAROGIC's zips store folders without search permission
 }
 fetch "$sa_url" SA_Linux_API
 fetch "$sa_url" SA_Linux_Python_Examples
