@@ -53,3 +53,24 @@ program (`RFBench.exe`, or the Python interpreter when run from source).
 Tested against a simulated device built from HAROGIC's SDK header
 (`tests/harogic_sim`), with API 0.55.100. Not yet tested on real hardware: please report
 what works.
+
+## HAROGIC signal generators (experimental)
+
+Same folder (`sdk/harogic/` or `RFBENCH_HAROGIC_DIR`), HAROGIC's H2 SDK
+("Signal Generator SDK"):
+
+**Windows**: copy `h2_api.py` from HAROGIC's SG Python examples and its `api\x64\` folder
+(with `h2_api.dll`).
+
+**Linux**: copy `h2_api.py` from `SG_Linux_Python_Examples_<version>`. For the library,
+either run HAROGIC's `install_h2_lib.sh` from `SG_Linux_API_<version>` (installs to
+`/opt/h2api` and adds the USB rules), or copy its `h2api/lib/x86_64` (or `aarch64`) folder
+to `sdk/harogic/api/`.
+
+Addresses: `harogic-sg` (first USB device), `harogic-sg:1`, `harogic-sg@192.168.1.100`.
+CW and IQ waveform playback, so RF Bench's modulations and pulses work. The level is that
+of a full-scale waveform, as for the VSG60. Calibration data goes in a `CalFile` folder next to the
+running program, as for the analyzers.
+
+Tested against a simulated device built from HAROGIC's H2 header (API 2.1.43). Not yet
+tested on real hardware.

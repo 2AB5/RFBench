@@ -264,3 +264,22 @@ def test_worker_sweep_loop(sim):
         w.call_sync(a.close)
         w.shutdown()
     assert not errors and all(t.max_dbm.max() == pytest.approx(-55, abs=0.5) for t in traces)
+
+
+@needs_sim
+def test_wrapper_sizes_against_header(sim):
+    """Which of HAROGIC's analyzer wrapper structures differ from the header (the simulator knows sizeof)."""
+    h = hsdk.load()
+    lib = ctypes.CDLL(str(Path(SIM_DIR) / "htraapi" / "libhtraapi.so"))
+    lib.htrasim_struct_size.argtypes = [ctypes.c_char_p]
+    short = {}
+    for name in ("BootProfile_TypeDef", "BootInfo_TypeDef", "DeviceInfo_TypeDef", "DeviceState_TypeDef",
+                 "SWP_Profile_TypeDef", "SWP_TraceInfo_TypeDef", "MeasAuxInfo_TypeDef", "IQS_Profile_TypeDef",
+                 "IQS_StreamInfo_TypeDef", "TriggerInfo_TypeDef"):
+        c = lib.htrasim_struct_size(name.encode())
+        if ctypes.sizeof(getattr(h, name)) != c:
+            short[name] = c
+    # the two RF Bench works around; anything else is new and needs looking at
+    assert set(short) <= {"MeasAuxInfo_TypeDef", "DeviceState_TypeDef"}, short
+    assert ctypes.sizeof(hsdk.meas_aux_info(h)) >= short.get("MeasAuxInfo_TypeDef", 0)
+    assert ctypes.sizeof(hsdk.device_state(h)) >= short.get("DeviceState_TypeDef", 0)

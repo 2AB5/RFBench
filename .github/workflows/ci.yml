@@ -70,7 +70,7 @@ jobs:
           python 15_scpi_script.py --sim
 
   harogic-sim:
-    # HAROGIC driver against the simulated device, built from HAROGIC's public Linux SDK.
+    # HAROGIC drivers against simulated devices, built from HAROGIC's public Linux SDKs.
     runs-on: ubuntu-latest
     env:
       QT_QPA_PLATFORM: offscreen
@@ -88,10 +88,10 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r packaging/requirements-build.txt
           python -m pip install -e . --no-deps
-      - name: Download HAROGIC SDK and build the simulated analyzer
+      - name: Download HAROGIC SDKs and build the simulated analyzer and generator
         run: tests/harogic_sim/fetch_and_build.sh "$RFBENCH_HAROGIC_DIR"
       - name: HAROGIC tests
         shell: bash
         run: |
-          python -m pytest -q -p no:cacheprovider --tb=short -rfs tests/test_harogic.py | tee harogic.log
+          python -m pytest -q -p no:cacheprovider --tb=short -rfs tests/test_harogic.py tests/test_harogic_sg.py | tee harogic.log
           ! grep -q "skipped" harogic.log || { echo "::error::HAROGIC simulator tests were skipped"; exit 1; }

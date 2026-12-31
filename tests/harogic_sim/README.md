@@ -1,36 +1,40 @@
-# Simulated HAROGIC analyzer
+# Simulated HAROGIC instruments
 
-A stand-in for HAROGIC's `libhtraapi.so`, so the HAROGIC driver can be tested without
-hardware. HAROGIC's SDK declares a "virtual" bus, but it does not simulate a device: it
-opens real USB hardware. So this folder builds its own library:
+Stand-ins for HAROGIC's `libhtraapi.so` (spectrum analyzers) and `libh2api.so` (signal
+generators), so the HAROGIC drivers can be tested without hardware. HAROGIC's analyzer SDK
+declares a "virtual" bus, but it does not simulate a device: it opens real USB hardware.
+The generator SDK has no virtual device at all. So this folder builds its own libraries:
 
-- it is compiled against HAROGIC's own `htra_api.h`, so every structure has the vendor layout;
-- it is loaded by HAROGIC's own, unmodified `htra_api.py`, exactly as the real library is;
-- it exports every function the header declares. The ones RF Bench uses behave like a
-  device (sweeps, IQ streaming, device info and state). All others return
-  `APIRETVAL_ERROR_NotSupported` (-97).
+- each is compiled against HAROGIC's own header (`htra_api.h`, `h2_api.h`), so every
+  structure has the vendor layout;
+- each is loaded by HAROGIC's own, unmodified wrapper (`htra_api.py`, `h2_api.py`),
+  exactly as the real library is;
+- each exports every function its headers declare. The ones RF Bench uses behave like a
+  device: analyzer sweeps and IQ streaming; generator CW, waveform download and playback;
+  device info, state and temperature for both. All others return -97 ("not supported").
 
-Nothing from HAROGIC is stored in this repository. The header and wrapper come from
+Nothing from HAROGIC is stored in this repository. The headers and wrappers come from
 HAROGIC's public downloads at build time.
 
 ## Build
 
 ```sh
-# download HAROGIC's SDK and build (needs curl, unzip, g++)
+# download HAROGIC's SDKs and build both (needs curl, unzip, gcc, g++)
 tests/harogic_sim/fetch_and_build.sh /tmp/harogic-sim
 
-# or, with the SDK already unpacked somewhere
-tests/harogic_sim/build.sh path/to/SA_Linux_API path/to/SA_Linux_Python_Examples /tmp/harogic-sim
+# or, with the SDKs already unpacked somewhere (the last two arguments are optional)
+tests/harogic_sim/build.sh path/to/SA_Linux_API path/to/SA_Linux_Python_Examples /tmp/harogic-sim \
+    path/to/SG_Linux_API_2.1.43 path/to/SG_Linux_Python_Examples_2.1.43
 ```
 
 ## Use
 
 ```sh
-RFBENCH_HAROGIC_DIR=/tmp/harogic-sim python -m pytest tests/test_harogic.py
-RFBENCH_HAROGIC_DIR=/tmp/harogic-sim rfbench          # the app sees a HAROGIC N60
+RFBENCH_HAROGIC_DIR=/tmp/harogic-sim python -m pytest tests/test_harogic.py tests/test_harogic_sg.py
+RFBENCH_HAROGIC_DIR=/tmp/harogic-sim rfbench   # the app sees a HAROGIC N60 and a generator
 ```
 
-The simulated device reads these environment variables when it is opened:
+The simulated analyzer reads these environment variables when it is opened:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -44,10 +48,30 @@ The simulated device reads these environment variables when it is opened:
 | `HTRA_SIM_OPEN_ERROR` | none | make `Device_Open` return this status |
 | `HTRA_SIM_SEED` | 1 | noise seed |
 
+The simulated generator reads these:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `H2_SIM_DEVICES` | 1 | devices on the bus |
+| `H2_SIM_CHANNELS` | 1 | TX channels per device |
+| `H2_SIM_MODEL` | `SIM-60` | model name |
+| `H2_SIM_MIN_HZ`, `H2_SIM_MAX_HZ` | 9e3, 6.3e9 | frequency range |
+| `H2_SIM_MIN_DBM`, `H2_SIM_MAX_DBM` | -120, 10 | level range |
+| `H2_SIM_MAX_SRATE` | 125e6 | highest playback sample rate |
+| `H2_SIM_OPEN_ERROR` | none | make `device_open_*` return this status |
+
+As HAROGIC's reconfigure example describes for the hardware, frequency, level and stream
+settings take effect at `channel_start()`. The simulator models this, so a driver that
+forgets to restart the channel after a change fails the tests. `h2sim_output()` reports
+what the simulated RF connector carries.
+
+Both libraries also export `htrasim_struct_size()` / `h2sim_struct_size()` (the header's
+`sizeof`). The tests use these to compare HAROGIC's Python wrappers against the headers.
+
 ## What it found
 
-HAROGIC's Python wrapper (API 0.55.100) declares two structures shorter than the C header
-does:
+HAROGIC's analyzer Python wrapper (API 0.55.100) declares two structures shorter than the C
+header does (the generator wrapper, 2.1.43, matches its header):
 
 | Structure | Python | C |
 |---|---|---|

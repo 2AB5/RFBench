@@ -1,8 +1,12 @@
-"""Load HAROGIC's own Python wrapper (``htra_api.py``) and the HTRA API library.
+"""Load HAROGIC's own Python wrappers and libraries.
 
-RF Bench does not carry its own bindings for HAROGIC analyzers: HAROGIC ships a ctypes
-wrapper with its SDK, and that is what is used. This module finds the wrapper and the
-library, imports the wrapper under a private name, and adds the few things it lacks:
+* spectrum analyzers: ``htra_api.py`` and the HTRA API library (``libhtraapi.so`` / ``htra_api.dll``);
+* signal generators: ``h2_api.py`` and the H2 API library (``libh2api.so`` / ``h2_api.dll``).
+
+RF Bench does not carry its own bindings for HAROGIC instruments: HAROGIC ships ctypes
+wrappers with its SDKs, and those are what is used. This module finds the wrappers and the
+libraries, imports the wrappers under private names, and adds the few things they lack.
+For the analyzer wrapper that is:
 
 * a fixed load location (the Linux wrapper loads ``./htraapi/libhtraapi.so`` relative to
   the *current directory*, the Windows wrapper ``HTRA_API/x64/htra_api/htra_api.dll``
@@ -18,11 +22,15 @@ Where the files go (any of these, first match wins)::
     <app>/sdk/harogic/                     (next to RFBench.exe, or <repo>/sdk/harogic)
     ~/.local/lib/rfbench/harogic/
 
-Linux: copy ``htra_api.py`` from HAROGIC's SA_Linux_Python_Examples there and either run
-HAROGIC's ``install_htraapi_lib.sh`` (installs to /opt/htraapi) or put the library folder
+Analyzers. Linux: copy ``htra_api.py`` from HAROGIC's SA_Linux_Python_Examples there and either
+run HAROGIC's ``install_htraapi_lib.sh`` (installs to /opt/htraapi) or put the library folder
 next to it as ``htraapi/`` (holding ``libhtraapi.so`` and its dependencies).
-Windows: copy HAROGIC's whole SA_Python_Examples folder content there, i.e.
-``htra_api.py`` plus its ``HTRA_API/x64/htra_api/`` folder.
+Windows: copy HAROGIC's SA_Python_Examples folder content there, i.e. ``htra_api.py`` plus
+its ``HTRA_API/x64/htra_api/`` folder.
+
+Generators. Linux: copy ``h2_api.py`` from SG_Linux_Python_Examples there and either run
+HAROGIC's ``install_h2_lib.sh`` (installs to /opt/h2api) or put the library folder next to it
+as ``api/``. Windows: copy ``h2_api.py`` plus its ``api/x64/`` folder.
 
 HAROGIC's files are HAROGIC's: RF Bench never redistributes them.
 """
@@ -126,13 +134,15 @@ def candidate_dirs() -> list[Path]:
     return dirs
 
 
-def find_wrapper() -> Path:
+def find_wrapper(name: str = WRAPPER) -> Path:
     for d in candidate_dirs():
-        if (d / WRAPPER).is_file():
-            return d / WRAPPER
+        if (d / name).is_file():
+            return d / name
+    examples = ("SA_Linux_Python_Examples or SA_Python_Examples" if name == WRAPPER
+                else "SG_Linux_Python_Examples or SG_Python_Examples")
     raise SdkNotFoundError(
-        f"HAROGIC's {WRAPPER} not found. Copy it from HAROGIC's Python examples (SA_Linux_Python_Examples "
-        f"or SA_Python_Examples) into the 'sdk/harogic' folder next to RF Bench, or set {HAROGIC_DIR_ENV}. "
+        f"HAROGIC's {name} not found. Copy it from HAROGIC's Python examples ({examples}) into the "
+        f"'sdk/harogic' folder next to RF Bench, or set {HAROGIC_DIR_ENV}. "
         f"Looked in: {', '.join(str(d) for d in candidate_dirs())}")
 
 
@@ -155,8 +165,8 @@ _module: ModuleType | None = None
 _shim_dir: tempfile.TemporaryDirectory | None = None
 
 
-def _import_wrapper(path: Path) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("rfbench_htra_api", path)
+def _import_wrapper(path: Path, module_name: str = "rfbench_htra_api") -> ModuleType:
+    spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise SdkNotFoundError(f"cannot import {path}")
     mod = importlib.util.module_from_spec(spec)
@@ -278,9 +288,112 @@ def check(func: str, status: int, warnings: list[str] | None = None) -> int:
     return status
 
 
+# ---- signal generators (H2 API) ------------------------------------------------------------
+
+H2_WRAPPER = "h2_api.py"
+#: The H2 API version this integration was written and tested against.
+H2_TESTED_VERSION = "2.1.43"
+#: H2 status codes (h2_api.h). Negative: errors, positive: warnings.
+H2_STATUS_NAMES: dict[int, str] = {
+    0: "NOERROR", -1: "ERROR_BUS_OPEN_FAILED", -8: "ERROR_BUS_DISCONNECT", -29: "ERROR_FILE_MISSING_TXRFCAL",
+    -43: "ERROR_FILE_MISSING_TXBBCAL", -47: "ERROR_OPTION_UNAVAILABLE", -97: "not supported",
+    10: "WARNING_BUS_TIMEOUT", 15: "WARNING_SYSCLK_UNLOCKED", 16: "WARNING_ADDACLK_UNLOCKED",
+    17: "WARNING_DLREF_UNLOCKED", 18: "WARNING_RFLO_UNLOCKED", 19: "WARNING_IFLO_UNLOCKED",
+    42: "WARNING_FILE_DEFAULT_TXRFCAL", 44: "WARNING_FILE_DEFAULT_TXBBCAL", 98: "WARNING_PARAMOUTRANGE (clamped)",
+    99: "WARNING_UNLEVEL (level may be inaccurate)",
+}
+H2_TRANSIENT = frozenset({-8})
+H2_WARNING_PARAMOUTRANGE = 98
+H2_WARNING_UNLEVEL = 99
+
+_h2_module: ModuleType | None = None
+_h2_shim_dir: tempfile.TemporaryDirectory | None = None
+
+
+def h2_status_name(code: int) -> str:
+    return H2_STATUS_NAMES.get(code, f"status {code}")
+
+
+def h2_check(func: str, status: int, warnings: list[str] | None = None) -> int:
+    """Raise SdkError for an H2 error (< 0); collect warnings (> 0)."""
+    status = int(status)
+    if status < 0:
+        raise SdkError("HAROGIC", func, status, h2_status_name(status), status in H2_TRANSIENT)
+    if status > 0 and warnings is not None:
+        warnings.append(f"{func}: {h2_status_name(status)}")
+    return status
+
+
+def _h2_linux_libdir(wrapper_dir: Path) -> Path:
+    for d in (wrapper_dir / "api", Path("/opt/h2api/lib") / _arch_dir()):
+        if (d / "libh2api.so").exists() or any(d.glob("libh2api.so.*")):
+            return d
+    raise SdkNotFoundError(
+        f"libh2api.so not found next to {wrapper_dir / H2_WRAPPER} (api/) or in /opt/h2api/lib/{_arch_dir()}. "
+        f"Run HAROGIC's install_h2_lib.sh or copy its h2api/lib/{_arch_dir()} folder to {wrapper_dir / 'api'}.")
+
+
+def _load_h2_linux(wrapper: Path) -> ModuleType:
+    global _h2_shim_dir
+    libdir = _h2_linux_libdir(wrapper.parent).resolve()
+    if libdir == (wrapper.parent / "api").resolve() and (libdir / "libh2api.so").exists():
+        return _import_wrapper(wrapper, "rfbench_h2_api")
+    # The wrapper loads <its folder>/api/libh2api.so: import it from a folder where that exists.
+    _h2_shim_dir = tempfile.TemporaryDirectory(prefix="rfbench-h2-")
+    shim = Path(_h2_shim_dir.name)
+    os.symlink(wrapper, shim / H2_WRAPPER)
+    (shim / "api").mkdir()
+    lib = libdir / "libh2api.so"
+    if not lib.exists():
+        lib = sorted(libdir.glob("libh2api.so.*"), key=lambda p: p.name)[-1]
+    os.symlink(lib, shim / "api" / "libh2api.so")
+    # dependencies resolve through the library's RUNPATH=$ORIGIN; load it by real path first
+    try:
+        ctypes.CDLL(str(lib.resolve()), mode=ctypes.RTLD_GLOBAL)
+    except OSError as exc:
+        raise SdkNotFoundError(f"Could not load {lib}: {exc}") from exc
+    return _import_wrapper(shim / H2_WRAPPER, "rfbench_h2_api")
+
+
+def _load_h2_windows(wrapper: Path) -> ModuleType:
+    sub = "x64" if sys.maxsize > 2**32 else "x86"
+    dll = wrapper.parent / "api" / sub / "h2_api.dll"
+    if not dll.is_file():
+        raise SdkNotFoundError(f"{dll} not found: copy HAROGIC's api folder next to {wrapper}")
+    return _import_wrapper(wrapper, "rfbench_h2_api")
+
+
+def load_h2() -> ModuleType:
+    """HAROGIC's H2 wrapper module (imported once). Raises SdkNotFoundError."""
+    global _h2_module
+    with _lock:
+        if _h2_module is None:
+            wrapper = find_wrapper(H2_WRAPPER)
+            try:
+                mod = _load_h2_windows(wrapper) if sys.platform == "win32" else _load_h2_linux(wrapper)
+            except SdkNotFoundError:
+                raise
+            except OSError as exc:
+                raise SdkNotFoundError(f"HAROGIC H2 API failed to load from {wrapper.parent}: {exc}") from exc
+            if not hasattr(mod, "dll") or not hasattr(mod, "tx_stream"):
+                raise SdkNotFoundError(f"{wrapper} does not look like HAROGIC's h2_api.py")
+            _h2_module = mod
+            log.info("Loaded HAROGIC H2 wrapper %s (API %s)", wrapper, h2_version(mod))
+        return _h2_module
+
+
+def h2_version(mod: ModuleType | None = None) -> str:
+    mod = mod or load_h2()
+    buf = ctypes.create_string_buffer(16)
+    if mod.dll.device_query_apiversion(buf) != 0:
+        return ""
+    return buf.value.decode("ascii", "replace")
+
+
 def _reset_for_tests() -> None:
-    """Forget the loaded wrapper (tests only; the library itself stays loaded)."""
-    global _module
+    """Forget the loaded wrappers (tests only; the libraries themselves stay loaded)."""
+    global _module, _h2_module
     with _lock:
         _module = None
+        _h2_module = None
         _full_classes.clear()

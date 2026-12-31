@@ -481,3 +481,14 @@ HTRA_API int IQS_GetIQStream(void** Device, void** AlternIQStream, float* ScaleT
 }
 
 }  // extern "C"
+
+// sizeof() of the header's structures, to check HAROGIC's Python wrapper against the header.
+extern "C" __attribute__((visibility("default"))) int htrasim_struct_size(const char* name) {
+#define SZ(T) if (std::strcmp(name, #T) == 0) return (int)sizeof(T);
+    SZ(BootProfile_TypeDef) SZ(BootInfo_TypeDef) SZ(DeviceInfo_TypeDef) SZ(DeviceState_TypeDef)
+    SZ(SWP_Profile_TypeDef) SZ(SWP_TraceInfo_TypeDef) SZ(MeasAuxInfo_TypeDef) SZ(IQS_Profile_TypeDef)
+    SZ(IQS_StreamInfo_TypeDef)
+    if (std::strcmp(name, "TriggerInfo_TypeDef") == 0) return (int)sizeof(IQS_TriggerInfo_TypeDef);
+#undef SZ
+    return -1;
+}

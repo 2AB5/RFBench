@@ -77,7 +77,7 @@ async def test_transient_sweep_errors_are_retried(bench):
 def test_registry_and_discovery():
     found = discover(include_sim=True)
     assert {d.address.driver for d in found.devices} >= {"sim-analyzer", "sim-generator"}
-    assert set(found.problems) <= {"bb60", "sm", "harogic", "vsg60", "vaunix"}  # libraries absent on CI
+    assert set(found.problems) <= {"bb60", "sm", "harogic", "vsg60", "harogic-sg", "vaunix"}  # libraries absent on CI
     assert create("sim:generator").driver_name == "sim-generator"
     assert create("bb60d:123").address.serial == 123
     with pytest.raises(ValueError):
