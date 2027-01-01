@@ -557,7 +557,17 @@ def test_ux_polish(qapp, tmp_path):
             win.select(key)
             await asyncio.sleep(0.05)
         size = win.minimumSizeHint()
-        assert size.width() <= 1240 and size.height() <= 700, f"window minimum {size}\n" + _width_report(pages)
+        # Sizes are in logical pixels at the screen's logical DPI. A headless CI display may report
+        # more than the usual 96 (text then measures wider), so compare at 96 DPI.
+        from PySide6.QtGui import QFontInfo, QFontMetrics
+        dpi = qapp.primaryScreen().logicalDotsPerInch() if qapp.primaryScreen() else 96.0
+        scale = max(1.0, dpi / 96.0)
+        font = QFontInfo(win.font())
+        env = (f"logical DPI {dpi:g}, font {font.family()!r} {font.pointSizeF():g} pt / {font.pixelSize()} px, "
+               f"'Run on the instrument' = {QFontMetrics(win.font()).horizontalAdvance('Run on the instrument')} px")
+        print(f"\n[ux] window minimum {size.width()} x {size.height()} ({env})")
+        assert size.width() <= 1240 * scale and size.height() <= 700 * scale, \
+            f"window minimum {size} ({env})\n" + _width_report(pages)
 
         # 2) Zoom on the analyzer plot retunes; double-click (zoom_back) returns.
         win.select(next(iter(win.analyzers)))
