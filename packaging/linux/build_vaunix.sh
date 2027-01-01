@@ -28,6 +28,7 @@ fi
 find "$WORK/sdk" -path "*Linux*" -name "*.tar" -print0 | while IFS= read -r -d '' t; do
     mkdir -p "$WORK/src/$(basename "$t" .tar)"; tar -xf "$t" -C "$WORK/src/$(basename "$t" .tar)"
 done
+mkdir -p "$WORK/src"
 find "$WORK/sdk" -type d \( -name liblmsusb -o -name libblxsock \) -exec cp -r {} "$WORK/src/" \; 2>/dev/null || true
 
 USB_DIR="$(find "$WORK/src" -type d -name liblmsusb | head -n1)"

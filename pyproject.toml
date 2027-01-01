@@ -13,7 +13,7 @@ dependencies = [
     "numpy>=1.26",
     "matplotlib>=3.8",
     # Vaunix BLX / LMS wrapper (github.com/2AB5/py-vaunix), pinned to a tested commit.
-    "py-vaunix @ git+https://github.com/2AB5/py-vaunix@c57f29a67ffb9af28cd6936173c62a22694b7f61",
+    "py-vaunix @ git+https://github.com/2AB5/py-vaunix@b0964ba3c5c847b4c0ddbffc2bc0e055cde854b5",
 ]
 
 [project.optional-dependencies]
@@ -31,7 +31,6 @@ visa = [
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.23",
-    "pefile>=2023.2.7",
 ]
 build = [
     "pyinstaller>=6.6",
