@@ -506,6 +506,27 @@ def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
     assert errors == []
 
 
+def _width_report(pages: dict) -> str:
+    """Which widgets make each page wide (for a failing size check on another platform)."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QWidget
+    lines = []
+    for name, page in pages.items():
+        lines.append(f"{name}: minimum width {page.minimumSizeHint().width()}")
+        rows = []
+        for w in page.findChildren(QWidget):
+            mw = w.minimumSizeHint().width()
+            if mw >= 250:
+                text = w.text()[:40] if hasattr(w, "text") and callable(w.text) else ""
+                depth, p = 0, w.parentWidget()
+                while p is not None and p is not page:
+                    depth, p = depth + 1, p.parentWidget()
+                rows.append((mw, depth, type(w).__name__, w.objectName(), text))
+        for mw, depth, cls, obj, text in sorted(rows, reverse=True)[:12]:
+            lines.append(f"    {mw:5d}  depth {depth:2d}  {cls} {obj} {text!r}")
+    return "\n".join(lines)
+
+
 def test_ux_polish(qapp, tmp_path):
     """Small screens, plot zoom, empty-plot notes, the mixer banner and shortening labels."""
     from PySide6.QtCore import QPointF
@@ -529,11 +550,14 @@ def test_ux_polish(qapp, tmp_path):
         _, vna = await win.connect_instrument("sim-vna:V1")
 
         # 1) Every page fits a 1280 x 720 screen (the window minimum is the widest page's).
+        pages = {"sequence": win.sequence_view, "pulsecalc": win.pulse_calc_view, "mixer": win.mixer_view,
+                 "iq": win.iq_viewer, "scpi": win.scpi_console}
+        pages.update({f"instrument {k}": v for k, (_, v) in {**win.analyzers, **win.generators, **win.vnas}.items()})
         for key in ("__sequence__", "__pulsecalc__", "__mixer__", "__iqview__", "__scpi__"):
             win.select(key)
             await asyncio.sleep(0.05)
-        assert win.minimumSizeHint().width() <= 1240, win.minimumSizeHint()
-        assert win.minimumSizeHint().height() <= 700, win.minimumSizeHint()
+        size = win.minimumSizeHint()
+        assert size.width() <= 1240 and size.height() <= 700, f"window minimum {size}\n" + _width_report(pages)
 
         # 2) Zoom on the analyzer plot retunes; double-click (zoom_back) returns.
         win.select(next(iter(win.analyzers)))
