@@ -56,6 +56,11 @@ class StepEditor(QWidget):
         split.setHandleWidth(1)
         self.list = QListWidget()
         self.list.setDragDropMode(QListWidget.InternalMove)
+        # Long step descriptions end in "…" (full text in the tooltip), no sideways scrolling.
+        self.list.setTextElideMode(Qt.ElideRight)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setUniformItemSizes(True)
+        self.list.setMinimumHeight(150)
         self.list.model().rowsMoved.connect(self._rows_moved)
         self.list.currentRowChanged.connect(self._show_form)
         split.addWidget(self.list)

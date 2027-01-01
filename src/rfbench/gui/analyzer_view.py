@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QSizePolicy,
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
@@ -87,7 +87,17 @@ class AnalyzerView(QWidget):
         self.plot = pg.PlotWidget()
         theme.style_plot(self.plot, x_label="Frequency", x_units="Hz", y_label="Level", y_units="dBm")
         self.plot.getAxis("left").enableAutoSIPrefix(False)
-        self.plot.setMouseEnabled(x=False, y=False)
+        # Zoom: drag a box or use the wheel over the plot; the analyzer retunes to what is shown.
+        # Double-click goes back. The level axis stays fixed (it follows the reference level).
+        self.plot.setMouseEnabled(x=True, y=False)
+        self.plot.getViewBox().setMouseMode(pg.ViewBox.RectMode)
+        self.plot.getViewBox().sigRangeChangedManually.connect(self._on_plot_zoom)
+        self._zoom_stack: list[tuple[float, float]] = []
+        self._zoom_pending = False
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setSingleShot(True)
+        self._zoom_timer.setInterval(350)  # let the wheel settle before retuning
+        self._zoom_timer.timeout.connect(self._apply_plot_zoom)
         self.curve_min = self.plot.plot(pen=pg.mkPen(p.text_faint, width=1))
         self.curve = self.plot.plot(pen=pg.mkPen(p.trace, width=1.2))
         self.marker_items = []
@@ -141,6 +151,9 @@ class AnalyzerView(QWidget):
         bottom = QHBoxLayout()
         bottom.setContentsMargins(10, 2, 10, 2)
         bottom.addWidget(self.annot["center"])
+        bottom.addStretch(1)
+        self.zoom_hint = label("Drag or scroll to zoom · double-click to go back", "faint")
+        bottom.addWidget(self.zoom_hint)
         bottom.addStretch(1)
         bottom.addWidget(self.annot["span"])
         for lay_ in (top, bottom):
@@ -614,7 +627,7 @@ class AnalyzerView(QWidget):
     def _on_run_toggled(self, on: bool) -> None:
         if on:
             self.btn_run.setText("Stop")
-            self.btn_run.setIcon(icon("stop", theme.current().accent_text))
+            self.btn_run.setIcon(icon("stop"))  # checked buttons use the normal text colour
             self.led.set_state("busy")
             self.ctl.start_continuous(self._bridge.push, lambda e: self._bridge.error.emit(str(e)))
         else:
@@ -675,7 +688,7 @@ class AnalyzerView(QWidget):
             self.curve_min.setData(f, raw.min_dbm)
         vb = self.plot.getViewBox()
         (x0, x1), _ = vb.viewRange()
-        if abs(x0 - f[0]) > trace.bin_hz or abs(x1 - f[-1]) > trace.bin_hz:
+        if not self._zoom_pending and (abs(x0 - f[0]) > trace.bin_hz or abs(x1 - f[-1]) > trace.bin_hz):
             self.plot.setXRange(f[0], f[-1], padding=0)
         self.overload_text.setVisible(raw.overload)
         if raw.overload:
@@ -724,7 +737,36 @@ class AnalyzerView(QWidget):
         self.markers[self.active_marker] = None
         self._update_markers()
 
+    # ---- zoom ---------------------------------------------------------------------------
+    def _on_plot_zoom(self, *_args) -> None:
+        """The user dragged a box or scrolled: retune once they stop."""
+        if not self._zoom_pending:
+            self._zoom_stack.append((self.ed_start.value(), self.ed_stop.value()))
+            del self._zoom_stack[:-20]
+        self._zoom_pending = True
+        self._zoom_timer.start()
+
+    def _apply_plot_zoom(self) -> None:
+        (x0, x1), _ = self.plot.getViewBox().viewRange()
+        self._zoom_pending = False
+        lo, hi = max(x0, self.caps.min_freq_hz), min(x1, self.caps.max_freq_hz)
+        if hi - lo < self.caps.min_span_hz:
+            c = (lo + hi) / 2
+            lo, hi = c - self.caps.min_span_hz / 2, c + self.caps.min_span_hz / 2
+        self._set_freq(start=lo, stop=hi)
+
+    def zoom_back(self) -> None:
+        """Back to the frequency range before the last plot zoom."""
+        self._zoom_timer.stop()
+        self._zoom_pending = False
+        if self._zoom_stack:
+            start, stop = self._zoom_stack.pop()
+            self._set_freq(start=start, stop=stop)
+
     def _on_plot_click(self, event) -> None:
+        if event.button() == Qt.LeftButton and event.double():
+            self.zoom_back()
+            return
         if self.last_trace is None or event.button() != Qt.LeftButton:
             return
         pos = self.plot.getViewBox().mapSceneToView(event.scenePos())

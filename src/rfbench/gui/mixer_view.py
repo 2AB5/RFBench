@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
 from ..core.mixer import MixerConfig, MixerPlan, Upconverter, plan
 from ..units import format_freq
 from . import tasks, theme
-from .components import Section, button, divider, label, restyle
+from .components import ElidedLabel, Section, button, divider, label, restyle
 from .corrections_box import CorrectionsBox
 from .widgets import FreqEdit, level_spin
 
@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 
 class MixerView(QWidget):
     status = Signal(str)
+    #: The IF / LO generators in use changed (to show who the mixer drives).
+    roles_changed = Signal()
 
     def __init__(self, generators: Callable[[], list], parent=None):
         """``generators`` lists (title, GeneratorController) of connected generators."""
@@ -45,7 +47,7 @@ class MixerView(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(label("Mixer", "h1"))
-        titles.addWidget(label("Two generators and an external mixer as one generator at RF: the IF generator "
+        titles.addWidget(ElidedLabel("Two generators and an external mixer as one generator at RF: the IF generator "
                                "carries the signal, the LO generator moves it to RF.", "faint"))
         head.addLayout(titles, 1)
         self.btn_rf = button("RF OFF", checkable=True, tooltip="LO on first, then IF; off in reverse order")
@@ -85,7 +87,7 @@ class MixerView(QWidget):
                 ("levels", "Levels"), ("spectrum", "Spectrum"))
         for r, (key, text) in enumerate(rows):
             grid.addWidget(label(text, "muted"), r, 0)
-            val = label("—", "value")
+            val = label("—", "value", wrap=True)  # long lines (levels) wrap on narrow windows
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
             grid.addWidget(val, r, 1)
             self.out[key] = val
@@ -245,6 +247,7 @@ class MixerView(QWidget):
         self.lbl_inst.setText(text)
         self.btn_rf.setEnabled(self.up is not None)
         self._preview()
+        self.roles_changed.emit()
 
     def _changed(self, *_args) -> None:
         if self._loading:

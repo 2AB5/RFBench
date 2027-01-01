@@ -31,7 +31,7 @@ from .vna_view import VnaView
 from .device_dialog import DeviceDialog
 from .generator_view import GeneratorView
 from . import theme
-from .components import Led, button, divider, icon, label, restyle
+from .components import ElidedLabel, Led, button, divider, icon, label, restyle
 from .widgets import LogView, QtLogHandler
 
 log = logging.getLogger("rfbench.gui")
@@ -62,12 +62,12 @@ class NavCard(QFrame):
         v.setSpacing(1)
         top = QHBoxLayout()
         top.setSpacing(6)
-        self.title = label(title)
+        self.title = ElidedLabel(title)
         self.title.setStyleSheet("font-weight: 600;")
         top.addWidget(self.title, 1)
         v.addLayout(top)
-        v.addWidget(label(subtitle, "faint"))
-        self.readout = label("—", "value")
+        v.addWidget(ElidedLabel(subtitle, "faint"))
+        self.readout = ElidedLabel("—", "value")
         self.readout.setStyleSheet(f"color: {theme.current().text_muted}; font-size: 9pt;")
         v.addWidget(self.readout)
         g.addLayout(v, 1)
@@ -128,6 +128,7 @@ class MainWindow(QMainWindow):
         from .mixer_view import MixerView
         self.mixer_view = MixerView(lambda: [(c.title, c) for c, _ in self.generators.values() if c.connected])
         self.mixer_view.status.connect(lambda m: self.statusBar().showMessage(m, 8000))
+        self.mixer_view.roles_changed.connect(self._update_mixer_banners)
         self.stack.addWidget(self.mixer_view)
         from .scpi_console import ScpiConsole
         self.scpi_console = ScpiConsole()
@@ -184,7 +185,7 @@ class MainWindow(QMainWindow):
     def _build_rail(self) -> QWidget:
         rail = QWidget()
         rail.setObjectName("Rail")
-        rail.setFixedWidth(288)
+        rail.setFixedWidth(256)
         v = QVBoxLayout(rail)
         v.setContentsMargins(14, 16, 14, 14)
         v.setSpacing(6)
@@ -199,22 +200,36 @@ class MainWindow(QMainWindow):
         v.addLayout(brand)
         v.addSpacing(14)
         v.addWidget(label("Instruments", "eyebrow"))
-        self.card_list = QVBoxLayout()
+        # The instrument list scrolls, so many instruments never make the window taller.
+        cards = QWidget()
+        cards.setObjectName("RailList")
+        self.card_list = QVBoxLayout(cards)
+        self.card_list.setContentsMargins(0, 0, 0, 0)
         self.card_list.setSpacing(4)
         self.empty_rail = label("Nothing connected yet.", "faint")
         self.card_list.addWidget(self.empty_rail)
-        v.addLayout(self.card_list)
+        self.card_list.addStretch(1)
+        from PySide6.QtWidgets import QScrollArea, QFrame as _QFrame
+        self.card_scroll = QScrollArea()
+        self.card_scroll.setWidget(cards)
+        self.card_scroll.setWidgetResizable(True)
+        self.card_scroll.setFrameShape(_QFrame.NoFrame)
+        self.card_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.card_scroll.setMinimumHeight(70)
+        self.card_scroll.viewport().setAutoFillBackground(False)
+        v.addWidget(self.card_scroll, 3)
         v.addSpacing(14)
         v.addWidget(label("Tools", "eyebrow"))
         self.tool_cards: dict[str, QPushButton] = {}
-        for key, text in (("__sequence__", "Test sequence"), ("__pulsecalc__", "Pulse calculator"),
-                          ("__mixer__", "Mixer"), ("__iqview__", "IQ recordings"), ("__scpi__", "SCPI console")):
-            b = button(text, icon_name="log", variant="ghost", on_click=lambda _=False, k=key: self.select(k))
+        for key, text, ic in (("__sequence__", "Test sequence", "checklist"),
+                              ("__pulsecalc__", "Pulse calculator", "calculator"), ("__mixer__", "Mixer", "mixer"),
+                              ("__iqview__", "IQ recordings", "recording"), ("__scpi__", "SCPI console", "terminal")):
+            b = button(text, icon_name=ic, variant="ghost", on_click=lambda _=False, k=key: self.select(k))
             b.setStyleSheet("text-align: left; padding-left: 8px;")
             b.setCheckable(True)
             self.tool_cards[key] = b
             v.addWidget(b)
-        v.addStretch(1)
+        v.addStretch(0)
         add = button("Add instrument", icon_name="plus", variant="primary", on_click=self.open_device_dialog,
                      tooltip="Scan USB, add a networked instrument or a remote bench (Ctrl+N)")
         v.addWidget(add)
@@ -269,7 +284,16 @@ class MainWindow(QMainWindow):
         card = NavCard(key, ctl.title, sub, kind, self.select, lambda k: tasks.run(self._disconnect(k), f"Disconnect {k}"))
         self.cards[key] = card
         self.empty_rail.setVisible(False)
-        self.card_list.addWidget(card)
+        self.card_list.insertWidget(self.card_list.count() - 1, card)  # above the stretch
+
+    def _update_mixer_banners(self) -> None:
+        """A banner on each generator page the mixer drives."""
+        up = self.mixer_view.up
+        for ctl, view in self.generators.values():
+            role = None
+            if up is not None:
+                role = "IF" if ctl is up.if_gen else "LO" if ctl is up.lo_gen else None
+            view.set_mixer_role(role, lambda: self.select("__mixer__"))
 
     def select(self, key: str | None) -> None:
         """Show the page of instrument ``key`` (None = welcome page)."""

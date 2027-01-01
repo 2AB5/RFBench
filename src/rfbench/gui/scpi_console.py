@@ -14,7 +14,7 @@ from ..core.worker import InstrumentWorker, NO_RETRY
 from ..instruments.base import InstrumentError
 from ..instruments.scpi import ScpiSession
 from . import tasks, theme
-from .components import button, divider, label
+from .components import ElidedLabel, button, divider, label
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +39,7 @@ class ScpiConsole(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(label("SCPI console", "h1"))
-        titles.addWidget(label("Any LAN or VISA instrument: host[:port] (raw socket, port 5025 by default) or a VISA "
+        titles.addWidget(ElidedLabel("Any LAN or VISA instrument: host[:port] (raw socket, port 5025 by default) or a VISA "
                                "resource such as USB0::0x0957::0x1F01::MY123::INSTR.", "faint"))
         head.addLayout(titles, 1)
         self.cb_target = QComboBox()

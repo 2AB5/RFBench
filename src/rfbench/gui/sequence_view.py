@@ -18,14 +18,14 @@ from PySide6.QtCore import QByteArray, QSettings, QSize, QStandardPaths, Qt, QUr
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QImage, QPageSize, QPdfWriter, QTextDocument
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QHeaderView, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPlainTextEdit, QSplitter, QStackedWidget, QTabWidget, QTableWidget,
+    QListWidgetItem, QMessageBox, QPlainTextEdit, QProgressBar, QSplitter, QStackedWidget, QTabWidget, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ..core import testseq
 from ..core.history import ResultsStore, export_csv, yield_stats
 from . import tasks, theme
-from .components import button, divider, label, restyle
+from .components import ElidedLabel, button, divider, label, restyle
 from .step_editor import StepEditor
 
 log = logging.getLogger(__name__)
@@ -80,13 +80,15 @@ class SequenceView(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(label("Test sequence", "h1"))
-        titles.addWidget(label("Steps run in order; RF is switched off at the end, also on failure or stop.",
+        titles.addWidget(ElidedLabel("Steps run in order; RF is switched off at the end, also on failure or stop.",
                                "faint"))
         head.addLayout(titles, 1)
         self.cb_sa = QComboBox()
         self.cb_sg = QComboBox()
         for cb in (self.cb_sa, self.cb_sg):
-            cb.setMinimumWidth(190)
+            cb.setMinimumWidth(130)
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(14)
         head.addWidget(label("Analyzer", "muted"))
         head.addWidget(self.cb_sa)
         head.addSpacing(8)
@@ -189,7 +191,8 @@ class SequenceView(QWidget):
         self.chk_save = QCheckBox("Save every run to the history")
         self.chk_save.setChecked(QSettings().value("bench/autosave", True, type=bool))
         self.chk_save.toggled.connect(lambda on: QSettings().setValue("bench/autosave", on))
-        self.lbl_dir = label("", "faint")
+        self.lbl_dir = ElidedLabel("", "faint", mode=Qt.ElideMiddle)
+        self.lbl_dir.setMinimumWidth(140)
         row = QHBoxLayout()
         row.addWidget(self.chk_save)
         row.addStretch(1)
@@ -219,6 +222,9 @@ class SequenceView(QWidget):
         vh.addSpacing(12)
         vh.addWidget(self.lbl_summary, 1)
         rv.addWidget(self.verdict)
+        self.progress = QProgressBar()
+        self.progress.setVisible(False)
+        rv.addWidget(self.progress)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["#", "Step", "Value", "Limits", "Result", "Detail"])
         self.table.verticalHeader().setVisible(False)
@@ -242,10 +248,10 @@ class SequenceView(QWidget):
         bar.addWidget(button("Refresh", on_click=self.refresh_history))
         bar.addWidget(button("Open report", on_click=self.open_selected_report))
         bar.addWidget(button("Export CSV…", on_click=self.export_history))
-        bar.addWidget(button("Open folder", on_click=lambda: QDesktopServices.openUrl(
-            QUrl.fromLocalFile(str(self.store.root)))))
+        bar.addWidget(button("", icon_name="folder", tooltip="Open the results folder",
+                             on_click=lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.root)))))
         v.addLayout(bar)
-        self.lbl_stats = label("", "value")
+        self.lbl_stats = label("", "value", wrap=True)
         v.addWidget(self.lbl_stats)
         self.history = QTableWidget(0, len(HISTORY_COLUMNS))
         self.history.setHorizontalHeaderLabels(HISTORY_COLUMNS)
@@ -257,7 +263,7 @@ class SequenceView(QWidget):
         self.history.cellDoubleClicked.connect(lambda *_: self.open_selected_report())
         v.addWidget(self.history, 1)
         v.addWidget(label("Yield counts each serial once (its latest run); first pass counts its first run. "
-                          "Double-click a run to open its report.", "faint"))
+                          "Double-click a run to open its report.", "faint", wrap=True))
         self._history_entries = []
         return w
 
@@ -294,6 +300,9 @@ class SequenceView(QWidget):
         self.lbl_p_detail = label("", "muted", wrap=True)
         self.lbl_p_detail.setAlignment(Qt.AlignCenter)
         pv.addWidget(self.lbl_p_detail)
+        self.p_progress = QProgressBar()
+        self.p_progress.setVisible(False)
+        pv.addWidget(self.p_progress)
         main.addWidget(self.p_verdict, 1)
         self.lbl_p_counts = label("", "h2")
         main.addWidget(self.lbl_p_counts)
@@ -499,7 +508,11 @@ class SequenceView(QWidget):
         checks = [x for x in self.runner.result.results if x.passed is not None] if self.runner else []
         bad = sum(1 for x in checks if not x.passed)
         self.lbl_summary.setText(f"step {r.index} · {len(checks) - bad} passed, {bad} failed")
-        self.lbl_p_detail.setText(f"Step {r.index} of {len(self.seq['steps'])}: {r.name}")
+        total = len(self.seq["steps"])
+        self.lbl_p_detail.setText(f"Step {r.index} of {total}: {r.name}")
+        for bar in (self.progress, self.p_progress):
+            bar.setRange(0, total)
+            bar.setValue(min(r.index, total))
 
     def _finished(self, res: testseq.SequenceResult) -> None:
         self.runner = None
@@ -536,6 +549,11 @@ class SequenceView(QWidget):
         self.status.emit(f"Test sequence {res.verdict}")
 
     def _set_verdict(self, verdict: str, summary: str) -> None:
+        for bar in (self.progress, self.p_progress):  # a progress bar only while running
+            bar.setVisible(verdict == "RUNNING")
+            if verdict == "RUNNING":
+                bar.setRange(0, max(1, len(self.seq.get("steps", []))))
+                bar.setValue(0)
         self.lbl_verdict.setText(verdict)
         self.lbl_summary.setText(summary)
         state = {"PASS": "pass", "FAIL": "fail", "ERROR": "fail"}.get(verdict, "")

@@ -36,6 +36,11 @@ _ICONS = {
     "antenna": '<path d="M8 7v7"/><circle cx="8" cy="5.5" r="1.3"/><path d="M5 3a4 4 0 0 0 0 5M11 3a4 4 0 0 1 0 5"/>',
     "scope": '<rect x="2" y="3" width="12" height="9" rx="1"/><path d="M3.5 9l2-3 2 3 2-4 2.5 4"/>',
     "settings": '<circle cx="8" cy="8" r="2"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/>',
+    "checklist": '<path d="M2.5 4l1.2 1.2L6 3M2.5 9l1.2 1.2L6 8"/><path d="M8.5 4h5M8.5 9h5M2.5 13h11"/>',
+    "calculator": '<rect x="3" y="1.8" width="10" height="12.4" rx="1.2"/><path d="M5.2 4.6h5.6"/><path d="M5.5 8h.01M8 8h.01M10.5 8h.01M5.5 10.6h.01M8 10.6h.01M10.5 10.6h.01" stroke-width="1.9"/>',
+    "mixer": '<circle cx="8" cy="8" r="4"/><path d="M5.2 5.2l5.6 5.6M10.8 5.2l-5.6 5.6"/><path d="M1 8h3M12 8h3M8 12v3"/>',
+    "recording": '<path d="M3.5 1.8h6l3 3v9.4h-9z"/><path d="M9.5 1.8v3h3"/><path d="M5 10.5c.6-2 1.1-2 1.6 0s1 2 1.5 0 1-2 1.6 0"/>',
+    "terminal": '<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.2"/><path d="M4.5 6.5L6.8 8.5 4.5 10.5M8.3 10.5h3.2"/>',
     "network": '<rect x="6" y="2" width="4" height="3" rx=".5"/><rect x="2" y="11" width="4" height="3" rx=".5"/><rect x="10" y="11" width="4" height="3" rx=".5"/><path d="M8 5v3M4 11V8h8v3"/>',
 }
 
@@ -142,11 +147,99 @@ class Led(QWidget):
         painter.drawEllipse(2, 2, 6, 6)
 
 
+class ElidedLabel(QLabel):
+    """A one-line label that shortens its text with "…" when space is short; the full text
+    is in the tooltip. Lets long names and paths shrink with the window."""
+
+    def __init__(self, text: str = "", role: str | None = None, *, mode: Qt.TextElideMode = Qt.ElideRight, parent=None):
+        super().__init__(parent)
+        self._full = ""
+        self._mode = mode
+        if role:
+            self.setProperty("role", role)
+        # Wants its full text width, shrinks down to minimumSizeHint() when space is short.
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self.updateGeometry()
+        self._refresh()
+
+    def text(self) -> str:
+        return self._full
+
+    def sizeHint(self) -> QSize:  # noqa: D401 - natural width of the full text
+        fm = self.fontMetrics()
+        return QSize(fm.horizontalAdvance(self._full) + 4, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(max(40, self.minimumWidth()), super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._refresh()
+
+    def _refresh(self) -> None:
+        QLabel.setText(self, self.fontMetrics().elidedText(self._full, self._mode, max(0, self.width() - 2)))
+
+
+class PlotMessage(QLabel):
+    """A note centred over an empty plot ("Press Run to sweep"). While shown, the plot's tick
+    values are hidden so placeholder axes (0.2, 0.4 …) do not look like data."""
+
+    def __init__(self, plot, text: str = ""):
+        super().__init__(text, plot)
+        self._plot = plot
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setStyleSheet(f"color: {theme.current().text_faint}; background: transparent;")
+        plot.installEventFilter(self)
+        self._place()
+
+    def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        from PySide6.QtCore import QEvent
+        if obj is self._plot and event.type() == QEvent.Resize:
+            self._place()
+        return False
+
+    def _place(self) -> None:
+        w = max(120, self._plot.width() - 80)
+        self.setGeometry((self._plot.width() - w) // 2, 0, w, self._plot.height())
+
+    def show_message(self, text: str | None = None) -> None:
+        if text is not None:
+            self.setText(text)
+        self._axes(False)
+        self.show()
+        self.raise_()
+
+    def clear(self) -> None:
+        self.hide()
+        self._axes(True)
+
+    def _axes(self, values: bool) -> None:
+        item = self._plot.getPlotItem() if hasattr(self._plot, "getPlotItem") else None
+        if item is None:
+            return
+        for name in ("left", "bottom"):
+            item.getAxis(name).setStyle(showValues=values)
+
+
 class Section(QWidget):
-    """Collapsible inspector section with a title row and an optional widget on the right."""
+    """Collapsible inspector section with a title row and an optional widget on the right.
+
+    Remembers whether it was open (per title) between sessions; ``expanded`` is the default."""
 
     def __init__(self, title: str, *, expanded: bool = True, right: QWidget | None = None, parent=None):
         super().__init__(parent)
+        from PySide6.QtCore import QSettings
+        self._key = "sections/" + title.lower().replace(" ", "_").replace("/", "_")
+        stored = QSettings().value(self._key)
+        if stored is not None:
+            expanded = str(stored).lower() in ("true", "1")
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
@@ -159,7 +252,7 @@ class Section(QWidget):
         self.toggle.setStyleSheet(f"font-weight: 600; color: {theme.current().text}; padding: 1px 0; "
                                   f"background: transparent; border: none;")
         self.toggle.setCursor(Qt.PointingHandCursor)
-        self.toggle.clicked.connect(lambda: self.set_expanded(not self.body.isVisible()))
+        self.toggle.clicked.connect(self._toggled)
         head.addWidget(self.toggle)
         head.addStretch(1)
         if right is not None:
@@ -175,6 +268,12 @@ class Section(QWidget):
         v.addWidget(self.body)
         v.addWidget(divider())
         self.set_expanded(expanded)
+
+    def _toggled(self) -> None:
+        from PySide6.QtCore import QSettings
+        on = not self.body.isVisible()
+        self.set_expanded(on)
+        QSettings().setValue(self._key, on)
 
     def set_expanded(self, on: bool) -> None:
         self.body.setVisible(on)

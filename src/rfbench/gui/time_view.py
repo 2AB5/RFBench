@@ -20,7 +20,7 @@ from ..core.controllers import AnalyzerController
 from ..instruments.base import IQCapture
 from ..units import format_freq
 from . import tasks, theme
-from .components import Section, TimeEdit, button, format_seconds, label, restyle
+from .components import PlotMessage, Section, TimeEdit, button, format_seconds, label, restyle
 from .widgets import FreqEdit, level_spin
 
 log = logging.getLogger(__name__)
@@ -106,9 +106,8 @@ class TimeView(QWidget):
         self.curve = self.plot.plot(pen=pg.mkPen(p.trace, width=1))
         self.thr_line = pg.InfiniteLine(angle=0, pen=pg.mkPen(p.text_faint, width=1, style=Qt.DashLine))
         self.plot.addItem(self.thr_line)
-        self.empty = pg.TextItem("Capture to see the signal in time.", color=p.text_faint, anchor=(0.5, 0.5))
-        self.plot.addItem(self.empty)
-        self.empty.setPos(0.5, -60)
+        self.empty = PlotMessage(self.plot, "Capture to see the signal in time.")
+        self.empty.show_message()
         self.plot.setXRange(0, 1, padding=0)
         self.plot.setYRange(-100, 0, padding=0)
         sel = pg.mkColor(p.accent)
@@ -152,6 +151,9 @@ class TimeView(QWidget):
                          y_units="Hz")
         self.freq.setMouseEnabled(x=False, y=False)
         self.freq_curve = self.freq.plot(pen=pg.mkPen(p.trace_2, width=1.2))
+        self.zoom_msg = PlotMessage(self.zoom, "The selected pulse, 0–100 % of its top level")
+        self.freq_msg = PlotMessage(self.freq, "Frequency during the selected pulse")
+        self._show_pulse_placeholders(True)
         zoom_box = QWidget()
         zl = QHBoxLayout(zoom_box)
         zl.setContentsMargins(0, 0, 0, 0)
@@ -493,7 +495,7 @@ class TimeView(QWidget):
     def show_capture(self, cap: IQCapture) -> None:
         self.capture = cap
         self.btn_save.setEnabled(True)
-        self.empty.setVisible(False)
+        self.empty.clear()
         self._analyze()
 
     def _analyze(self) -> None:
@@ -602,13 +604,25 @@ class TimeView(QWidget):
                   key=lambda i: abs(self.report.pulses[i].start_s + self.report.pulses[i].width_s / 2 - t))
         self._select(idx)
 
+    def _show_pulse_placeholders(self, empty: bool, text: str | None = None) -> None:
+        """Before a pulse is selected: a note instead of empty axes and stray 10/50/90 % labels."""
+        for line in self.ref_lines:
+            line.setVisible(not empty)
+        for msg in (self.zoom_msg, self.freq_msg):
+            if empty:
+                msg.show_message(text)
+            else:
+                msg.clear()
+
     def _select(self, idx: int, from_table: bool = False) -> None:
         rep, cap = self.report, self.capture
         if rep is None or cap is None or not rep.pulses:
             self.sel_region.setVisible(False)
             self.zoom_curve.setData([], [])
             self.freq_curve.setData([], [])
+            self._show_pulse_placeholders(True, "No pulses in this capture" if cap is not None else None)
             return
+        self._show_pulse_placeholders(False)
         idx = max(0, min(idx, len(rep.pulses) - 1))
         self.selected = idx
         pu = rep.pulses[idx]

@@ -18,7 +18,7 @@ from ..core.corrections import CorrectionTable
 from ..instruments.vna import PARAMS_2PORT, SParams, VnaSettings
 from ..units import format_freq
 from . import tasks, theme
-from .components import Led, Section, button, divider, label, segmented
+from .components import Led, PlotMessage, Section, button, divider, icon, label, segmented
 from .widgets import FreqEdit, level_spin
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,9 @@ class VnaView(QWidget):
         self._configure_later = tasks.Debouncer(0.2, self._apply, f"Configure {controller.title}")
         self._build()
         self._load(controller.settings)
+        s0 = controller.settings
+        self.plot.setXRange(s0.start_hz, s0.stop_hz, padding=0)  # the span it will measure, not 0..1
+        self.empty.show_message()
 
     # ---- UI -------------------------------------------------------------------------------
     def _build(self) -> None:
@@ -76,15 +79,18 @@ class VnaView(QWidget):
 
         self.plot = pg.PlotWidget()
         theme.style_plot(self.plot, x_label="Frequency", x_units="Hz", y_label="dB")
-        self.plot.addLegend(offset=(-10, 10))
+        self.legend = self.plot.addLegend(offset=(-10, 10))
         self.curves = {}
         colors = theme.current().markers
         for i, p in enumerate(PARAMS_2PORT):
-            self.curves[p] = self.plot.plot(pen=pg.mkPen(colors[i % len(colors)], width=1.4), name=p)
+            self.curves[p] = self.plot.plot(pen=pg.mkPen(colors[i % len(colors)], width=1.4))
+        self.empty = PlotMessage(self.plot, "Press Run or Single to measure.\n"
+                                            "The VNA's own calibration is used.")
         self.marker_line = pg.InfiniteLine(angle=90, movable=True, pen=pg.mkPen(theme.current().text_muted,
                                                                                style=Qt.DashLine))
         self.marker_line.sigPositionChanged.connect(self._marker_dragged)
         self.plot.addItem(self.marker_line)
+        self.marker_line.setVisible(False)
 
         inspector = QWidget()
         inspector.setObjectName("Inspector")
@@ -234,6 +240,7 @@ class VnaView(QWidget):
     # ---- acquisition ----------------------------------------------------------------------
     def _on_run(self, on: bool) -> None:
         self.btn_run.setText("Stop" if on else "Run")
+        self.btn_run.setIcon(icon("stop" if on else "play"))
         self.led.set_state("busy" if on else "ok")
         if on:
             self._start_loop()
@@ -283,9 +290,14 @@ class VnaView(QWidget):
             return
         fmt = self.cb_format.currentData()
         self.plot.setLabel("left", dict(FORMATS)[fmt])
+        self.empty.clear()
+        self.marker_line.setVisible(True)
+        self.legend.clear()  # list only what is drawn
         for p, curve in self.curves.items():
             show = p in self.data.data and not (fmt == "vswr" and p in ("S21", "S12"))
             curve.setData(self.data.freqs_hz, self._values(p)) if show else curve.setData([], [])
+            if show:
+                self.legend.addItem(curve, p)
         self._update_marker()
 
     # ---- marker ---------------------------------------------------------------------------

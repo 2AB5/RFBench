@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (
 
 from ..core.pulse_calc import PulseCalcInput, calculate
 from ..units import format_freq
-from .components import TimeEdit, button, divider, format_seconds, label, restyle
+from .components import ElidedLabel, TimeEdit, button, divider, format_seconds, label, restyle
 from .widgets import FreqEdit, level_spin
 
 
@@ -42,7 +42,7 @@ class PulseCalcView(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(0)
         titles.addWidget(label("Pulse calculator", "h1"))
-        titles.addWidget(label("What a spectrum analyzer shows for a pulsed carrier: duty cycle and average power, "
+        titles.addWidget(ElidedLabel("What a spectrum analyzer shows for a pulsed carrier: duty cycle and average power, "
                                "the spectrum peak with a flat-top RBW, and zero-span average power.", "faint"))
         head.addLayout(titles, 1)
         head.addWidget(button("Use connected instruments", on_click=self.from_instruments,

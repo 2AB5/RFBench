@@ -20,7 +20,7 @@ from ..core import iqfile, iqview, pulse
 from ..instruments.base import IQCapture
 from ..units import format_freq
 from . import tasks, theme
-from .components import Section, button, divider, format_seconds, label
+from .components import ElidedLabel, PlotMessage, Section, button, divider, format_seconds, label
 from .waterfall import _colormap
 
 log = logging.getLogger(__name__)
@@ -69,9 +69,9 @@ class IQViewer(QWidget):
         head.setContentsMargins(16, 12, 16, 10)
         titles = QVBoxLayout()
         titles.setSpacing(0)
-        self.lbl_title = label("IQ recordings", "h1")
+        self.lbl_title = ElidedLabel("IQ recordings", "h1")
         titles.addWidget(self.lbl_title)
-        self.lbl_sub = label("Open a SigMF, WAV, NumPy or raw cf32 file, or take the last capture from an "
+        self.lbl_sub = ElidedLabel("Open a SigMF, WAV, NumPy or raw cf32 file, or take the last capture from an "
                              "analyzer's Time / pulse tab.", "faint")
         titles.addWidget(self.lbl_sub)
         head.addLayout(titles, 1)
@@ -99,6 +99,15 @@ class IQViewer(QWidget):
         theme.style_plot(self.freq_plot, x_label="Frequency", x_units="Hz", y_label="Power", y_units="")
         self.curve_spec_pk = self.freq_plot.plot(pen=pg.mkPen(p.text_faint, width=1))
         self.curve_spec = self.freq_plot.plot(pen=pg.mkPen(p.trace, width=1.2))
+        self.empty_msgs = [
+            PlotMessage(self.spec_plot, "Open a recording (SigMF, WAV, NumPy, cf32) or take the last capture\n"
+                                        "from an analyzer to see its spectrogram here."),
+            PlotMessage(self.time_plot, "Power over time"),
+            PlotMessage(self.freq_plot, "Spectrum of the selection"),
+        ]
+        for m in self.empty_msgs:
+            m.show_message()
+        self.region.setVisible(False)
         plots = QSplitter(Qt.Vertical)
         plots.setHandleWidth(1)
         for w in (self.spec_plot, self.time_plot, self.freq_plot):
@@ -252,6 +261,9 @@ class IQViewer(QWidget):
 
     async def set_recording(self, rec: iqfile.IQRecording, title: str | None = None) -> None:
         self.rec = rec
+        for m in self.empty_msgs:
+            m.clear()
+        self.region.setVisible(True)
         self.lbl_title.setText(title or (rec.path.name if rec.path else "IQ recording"))
         fs = rec.sample_rate_hz
         i = self.info

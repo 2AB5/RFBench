@@ -21,7 +21,7 @@ from ..units import format_freq
 from . import tasks, theme
 from .corrections_box import CorrectionsBox
 from .components import (
-    Led, Readout, Section, TimeEdit, button, format_seconds, label, restyle,
+    Led, PlotMessage, Readout, Section, TimeEdit, button, format_seconds, label, restyle,
 )
 from .signal_view import SignalView
 from .sweep_panel import SweepPanel
@@ -54,12 +54,41 @@ class GeneratorView(QWidget):
         self._build_ui()
         self._sync_from_state()
 
+    # ---- mixer ownership --------------------------------------------------------------
+    def set_mixer_role(self, role: str | None, open_mixer=None) -> None:
+        """Show (role = "IF" / "LO") or hide the banner saying the mixer drives this generator."""
+        if not hasattr(self, "_banner"):
+            from PySide6.QtWidgets import QFrame
+            self._banner = QFrame()
+            self._banner.setObjectName("Banner")
+            h = QHBoxLayout(self._banner)
+            h.setContentsMargins(12, 6, 8, 6)
+            self._banner_text = label("", wrap=True)
+            h.addWidget(self._banner_text, 1)
+            self._banner_btn = button("Open mixer", on_click=lambda: self._open_mixer and self._open_mixer())
+            h.addWidget(self._banner_btn)
+            wrap = QWidget()
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(16, 8, 16, 0)
+            wl.addWidget(self._banner)
+            self._banner_wrap = wrap
+            self._outer.insertWidget(0, wrap)
+        self._banner_wrap.setVisible(role is not None)
+        if role is None:
+            return
+        what = "IF (it carries the signal)" if role == "IF" else "LO (it moves the signal to RF)"
+        self._banner_text.setText(f"The mixer uses this generator as its {what}. Set the RF output on the "
+                                  f"Mixer page: changes made here change the mixer's output too.")
+        self._open_mixer = open_mixer
+        self._banner_btn.setVisible(open_mixer is not None)
+
     # ---- layout -----------------------------------------------------------------------
     def _build_ui(self) -> None:
         c = self.caps
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
+        self._outer = outer
 
         # Header: identity on the left, RF switch on the right.
         header = QHBoxLayout()
@@ -180,6 +209,9 @@ class GeneratorView(QWidget):
         self.preview_plot.setFixedHeight(150)
         self.preview_plot.setMouseEnabled(x=False, y=False)
         self.preview_curve = self.preview_plot.plot(pen=pg.mkPen(p.trace, width=1.3))
+        self.preview_msg = PlotMessage(self.preview_plot, "CW: a single spectral line.\n"
+                                                          "Preview or load a waveform to see its spectrum.")
+        self.preview_msg.show_message()
         self.const_plot = pg.PlotWidget()
         theme.style_plot(self.const_plot)
         self.const_plot.setAspectLocked(True)
@@ -582,16 +614,19 @@ class GeneratorView(QWidget):
         await self.ctl.cw()
         self.lbl_wave.setText("CW (no modulation)")
         self.preview_curve.setData([], [])
+        self.preview_msg.show_message()
         self.const_plot.setVisible(False)
         self._sync_from_state()
 
     def _show_preview(self, wf: Waveform) -> None:
         if wf.papr_db < 0.01 and len(wf.iq) <= 64:  # plain CW: one spectral line
             fs = wf.sample_rate_hz
+            self.preview_msg.clear()
             self.preview_curve.setData([-fs / 2, 0, 0, 0, fs / 2], [-80, -80, 0, -80, -80])
             self.lbl_wave.setText("CW (native carrier output, no modulation)")
             self.const_plot.setVisible(False)
             return
+        self.preview_msg.clear()
         f, p = spectrum_db(wf.iq, wf.sample_rate_hz)
         self.preview_curve.setData(f, p - p.max())
         self.preview_plot.setYRange(-80, 3, padding=0)

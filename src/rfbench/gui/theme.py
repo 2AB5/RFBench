@@ -103,6 +103,7 @@ def stylesheet(p: Palette) -> str:
 * {{ font-family: "{ui}"; font-size: 9.5pt; color: {p.text}; outline: 0; }}
 QMainWindow, QDialog, #Page {{ background: {p.bg}; }}
 QWidget#Rail {{ background: {p.surface}; border-right: 1px solid {p.border}; }}
+QWidget#RailList, QWidget#Rail QScrollArea, QWidget#Rail QScrollArea > QWidget {{ background: {p.surface}; border: none; }}
 QWidget#Inspector, QWidget#SignalPanel {{ background: {p.surface}; }}
 QFrame#Divider {{ background: {p.border}; max-height: 1px; min-height: 1px; border: none; }}
 QFrame#VDivider {{ background: {p.border}; max-width: 1px; min-width: 1px; border: none; }}
@@ -213,6 +214,7 @@ QFrame#NavCard:hover {{ background: {p.surface_2}; }}
 QFrame#NavCard[selected="true"] {{ background: {p.bg}; border-left-color: {p.accent}; }}
 QFrame#Chip {{ background: transparent; border: none; }}
 QFrame#Banner {{ background: {p.danger_soft}; border: 1px solid {p.danger}; border-radius: 2px; }}
+QFrame#Banner {{ border: 1px solid {p.warning}; border-radius: 2px; background: {p.surface_2}; }}
 QFrame#Verdict {{ border: 1px solid {p.border_strong}; border-radius: 2px; background: {p.surface_2}; }}
 QFrame#Verdict[state="pass"] {{ border-color: {p.success}; }}
 QFrame#Verdict[state="fail"] {{ border-color: {p.danger}; }}

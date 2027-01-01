@@ -504,3 +504,96 @@ def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
         fake_sg.close()
         fake_vna.close()
     assert errors == []
+
+
+def test_ux_polish(qapp, tmp_path):
+    """Small screens, plot zoom, empty-plot notes, the mixer banner and shortening labels."""
+    from PySide6.QtCore import QPointF
+    from rfbench.gui.components import ElidedLabel
+    from rfbench.gui.main_window import MainWindow
+
+    errors = []
+
+    async def scenario():
+        win = MainWindow()
+        win._on_task_failed = lambda what, msg: errors.append((what, msg)) if what else None
+        win.show()
+        _, sa = await win.connect_instrument("sim-analyzer:SA1")
+        sg_ctl, sg = await win.connect_instrument("sim-generator:SG1")
+        lo_ctl, lo = await win.connect_instrument("sim-blx:LO1")
+        _, vna = await win.connect_instrument("sim-vna:V1")
+
+        # 1) Every page fits a 1280 x 720 screen (the window minimum is the widest page's).
+        for key in ("__sequence__", "__pulsecalc__", "__mixer__", "__iqview__", "__scpi__"):
+            win.select(key)
+            await asyncio.sleep(0.05)
+        assert win.minimumSizeHint().width() <= 1240, win.minimumSizeHint()
+        assert win.minimumSizeHint().height() <= 700, win.minimumSizeHint()
+
+        # 2) Zoom on the analyzer plot retunes; double-click (zoom_back) returns.
+        win.select(next(iter(win.analyzers)))
+        sa._set_freq(center=1e9, span=20e6)
+        await asyncio.sleep(0.4)
+        vb = sa.plot.getViewBox()
+        vb.setXRange(995e6, 1.005e9, padding=0)
+        vb.sigRangeChangedManually.emit(vb.state["mouseEnabled"])  # what a drag-zoom emits
+        await asyncio.sleep(0.6)
+        assert (sa.ed_start.value(), sa.ed_stop.value()) == pytest.approx((995e6, 1.005e9))
+        vb.scaleBy(x=2, center=QPointF(1e9, -50))  # wheel out
+        vb.sigRangeChangedManually.emit(vb.state["mouseEnabled"])
+        await asyncio.sleep(0.6)
+        assert sa.ed_span.value() == pytest.approx(20e6)
+        sa.zoom_back()
+        await asyncio.sleep(0.2)
+        assert sa.ed_span.value() == pytest.approx(10e6)
+        sa.zoom_back()
+        await asyncio.sleep(0.2)
+        assert sa.ed_span.value() == pytest.approx(20e6)
+
+        # 3) Empty plots show a note until there is data.
+        win.select(next(iter(win.vnas)))
+        await asyncio.sleep(0.05)
+        assert vna.empty.isVisible()
+        vna.single()
+        for _ in range(40):
+            if vna.data is not None:
+                break
+            await asyncio.sleep(0.05)
+        assert vna.data is not None and not vna.empty.isVisible()
+        assert sorted(item[1].text for item in vna.legend.items) == ["S11", "S21"]  # only what is measured
+        win.select("__iqview__")
+        await asyncio.sleep(0.05)
+        assert all(m.isVisible() for m in win.iq_viewer.empty_msgs)
+
+        # 4) The mixer marks the generators it drives.
+        mv = win.mixer_view
+        win.select("__mixer__")
+        await asyncio.sleep(0.05)
+        mv.cb_if.setCurrentIndex(mv.cb_if.findText(sg_ctl.title))
+        mv.cb_lo.setCurrentIndex(mv.cb_lo.findText(lo_ctl.title))
+        await asyncio.sleep(0.05)
+        assert mv.up is not None
+        assert sg._banner_wrap.isVisibleTo(sg) and "IF" in sg._banner_text.text()
+        assert lo._banner_wrap.isVisibleTo(lo) and "LO" in lo._banner_text.text()
+        mv.cb_lo.setCurrentIndex(mv.cb_lo.findText("None") if mv.cb_lo.findText("None") >= 0 else 0)
+        await asyncio.sleep(0.05)
+        if mv.up is None:
+            assert not sg._banner_wrap.isVisibleTo(sg)
+
+        win.rf_off_all()
+        await asyncio.sleep(0.2)
+        await win.disconnect_all()
+        win.close()
+
+    run_in_qt(qapp, scenario)
+    assert errors == []
+
+    lbl = ElidedLabel("a fairly long instrument name #123456789")
+    lbl.resize(80, 20)
+    lbl.show()
+    assert lbl.text() == "a fairly long instrument name #123456789"  # the full text stays available
+    assert lbl.toolTip() == lbl.text()
+    from PySide6.QtWidgets import QLabel
+    shown = QLabel.text(lbl)
+    assert shown.endswith("…") and len(shown) < len(lbl.text())
+    lbl.close()
