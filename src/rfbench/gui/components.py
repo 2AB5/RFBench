@@ -4,9 +4,9 @@ instrument-style numeric readouts, readout chips and segmented buttons."""
 from __future__ import annotations
 
 import math
-from typing import Callable, Iterable
+from typing import Callable
 
-from PySide6.QtCore import QByteArray, QPoint, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QKeyEvent, QPainter, QPixmap, QWheelEvent
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (

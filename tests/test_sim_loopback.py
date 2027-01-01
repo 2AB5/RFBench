@@ -1,6 +1,5 @@
 """End-to-end with simulated instruments: generator -> analyzer through the async controllers."""
 
-import numpy as np
 import pytest
 
 from rfbench.core import AnalyzerController, GeneratorController, WaveformSpec, channel_power_dbm, find_peaks

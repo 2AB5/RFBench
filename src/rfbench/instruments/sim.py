@@ -413,7 +413,7 @@ class SimBlxGenerator(SimGenerator):
                            "Sim BLX-403-20", serial="BLX1")]
 
     def open(self) -> DeviceInfo:
-        info = super().open()
+        super().open()
         self.info = DeviceInfo(self.address, Kind.GENERATOR, "Simulated", "Sim BLX-403-20",
                                serial=self.address.label or "BLX1", firmware="sim", api_version="sim")
         return self.info

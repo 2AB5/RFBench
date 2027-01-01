@@ -20,7 +20,7 @@ from ..core.controllers import AnalyzerController
 from ..instruments.base import IQCapture
 from ..units import format_freq
 from . import tasks, theme
-from .components import PlotMessage, Section, TimeEdit, button, format_seconds, label, restyle
+from .components import PlotMessage, Section, TimeEdit, button, format_seconds, label
 from .widgets import FreqEdit, level_spin
 
 log = logging.getLogger(__name__)

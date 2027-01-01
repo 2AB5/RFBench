@@ -23,7 +23,7 @@ from ..instruments.base import (
     AnalyzerCapabilities, AnalyzerSettings, DeviceAddress, DeviceInfo, GeneratorCapabilities, InstrumentError,
     NotConnectedError, SignalGenerator, SpectrumAnalyzer, Trace,
 )
-from .protocol import DEFAULT_PORT, PROTOCOL_VERSION, RemoteError, dumps, loads
+from .protocol import DEFAULT_PORT, PROTOCOL_VERSION, dumps, loads
 
 TOKEN_ENV = "RFBENCH_TOKEN"
 

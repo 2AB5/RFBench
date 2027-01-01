@@ -508,7 +508,6 @@ def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
 
 def _width_report(pages: dict) -> str:
     """Which widgets make each page wide (for a failing size check on another platform)."""
-    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QWidget
     lines = []
     for name, page in pages.items():

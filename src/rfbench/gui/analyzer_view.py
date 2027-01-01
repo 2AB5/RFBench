@@ -12,7 +12,7 @@ import pyqtgraph as pg
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QSizePolicy,
-    QCheckBox, QComboBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
+    QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -156,8 +156,6 @@ class AnalyzerView(QWidget):
         bottom.addWidget(self.zoom_hint)
         bottom.addStretch(1)
         bottom.addWidget(self.annot["span"])
-        for lay_ in (top, bottom):
-            pass
         self.annot["markers"].setTextFormat(Qt.RichText)
 
         self.readout = QLabel()
