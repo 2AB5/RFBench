@@ -40,6 +40,12 @@ jobs:
         if: failure()
         shell: bash
         run: python .github/annotate_log.py install.log "pip install (${{ matrix.os }} py${{ matrix.python }})"
+      - name: System fonts for the headless Qt display (Windows)
+        # Qt's offscreen platform on Windows finds no fonts unless pointed at them; text would
+        # then measure with placeholder metrics instead of Segoe UI.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "QT_QPA_FONTDIR=C:\\Windows\\Fonts" >> "$GITHUB_ENV"
       - name: Tests
         shell: bash
         run: python -m pytest -q -p no:cacheprovider -s --tb=short -rf 2>&1 | tee pytest.log; exit ${PIPESTATUS[0]}
