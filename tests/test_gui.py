@@ -523,7 +523,7 @@ def _width_report(pages: dict) -> str:
                     depth, p = depth + 1, p.parentWidget()
                 rows.append((mw, depth, type(w).__name__, w.objectName(), text))
         for mw, depth, cls, obj, text in sorted(rows, reverse=True)[:12]:
-            lines.append(f"    {mw:5d}  depth {depth:2d}  {cls} {obj} {text!r}")
+            lines.append(f"    {mw:5d}  depth {depth:2d}  {cls} {obj} {ascii(text)}")
     return "\n".join(lines)
 
 

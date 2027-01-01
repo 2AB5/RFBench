@@ -19,6 +19,8 @@ def _clean_sim_bench():
 
 
 def _gh_escape(text: str) -> str:
+    # ASCII only: the Windows console (cp1252) cannot print every character a test may report.
+    text = text.encode("ascii", "backslashreplace").decode("ascii")
     return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
