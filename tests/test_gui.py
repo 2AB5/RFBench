@@ -509,8 +509,13 @@ def test_vna_page_scpi_console_and_scpi_generator(qapp, tmp_path):
 def test_ux_polish(qapp, tmp_path):
     """Small screens, plot zoom, empty-plot notes, the mixer banner and shortening labels."""
     from PySide6.QtCore import QPointF
+    from rfbench.gui import theme
     from rfbench.gui.components import ElidedLabel
     from rfbench.gui.main_window import MainWindow
+
+    # Sizes as users get them: the app applies its theme (Fusion style + stylesheet) at start.
+    # Without it, Windows uses its native style, whose controls are much wider.
+    theme.apply(qapp, "dark")
 
     errors = []
 
