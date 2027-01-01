@@ -15,6 +15,10 @@
 //   HTRA_SIM_RATE         native IQ sample rate (default 122.88e6)
 //   HTRA_SIM_OPEN_ERROR   make Device_Open return this code (e.g. -1)
 //   HTRA_SIM_SEED         random seed (default 1)
+//   HAROGIC_SIM_BUS       virtual RF bus file (see sim_bus.h), or "off"
+//
+// Signals the simulated HAROGIC generator emits arrive over the virtual RF bus and are added
+// to the input, in sweeps and in IQ (an ideal cable between the two).
 //
 // Implemented: Get_APIVersion, Device_Open(_WithClass), Device_Close, Device_List,
 // Device_QueryDeviceInfo(_Realtime), Device_QueryDeviceState(_Realtime),
@@ -31,6 +35,7 @@
 #include <vector>
 
 #include "htra_api.h"
+#include "sim_bus.h"
 
 namespace {
 
@@ -57,6 +62,9 @@ struct Sim {
     bool iqs_ready = false, armed = false;
     uint64_t sample_pos = 0;
     std::vector<int8_t> buffer;
+    // virtual RF bus
+    SimBus* bus = nullptr;
+    SimBusSignal sig[SIMBUS_SLOTS] = {};
 };
 
 double env_d(const char* name, double dflt) {
@@ -130,7 +138,53 @@ double spectrum_mw(Sim* s, double f, double rbw, bool average) {
         double d = (f - t.freq_hz) / sigma;
         if (std::fabs(d) < 12) mw += std::pow(10.0, t.dbm / 10.0) * std::exp(-0.5 * d * d) * (average ? duty : 1.0);
     }
+    // signals from the virtual RF bus
+    for (const SimBusSignal& g : s->sig) {
+        if (!g.on) continue;
+        double p = std::pow(10.0, g.level_dbm / 10.0);
+        if (g.mode == SIMBUS_MODE_CW || !g.nlines) {
+            double d = (f - g.fc) / sigma;
+            if (g.mode == SIMBUS_MODE_CW && std::fabs(d) < 12) mw += p * std::exp(-0.5 * d * d);
+            continue;
+        }
+        // spectral lines of the waveform, within 12 sigma of f (line_f is ascending)
+        double lo = f - g.fc - 12 * sigma;
+        int a = 0, b = g.nlines;
+        while (a < b) {
+            int m = (a + b) / 2;
+            if (g.line_f[m] < lo) a = m + 1; else b = m;
+        }
+        double sum = 0;
+        for (int k = a; k < g.nlines && g.line_f[k] <= f - g.fc + 12 * sigma; k++) {
+            double d = (f - g.fc - g.line_f[k]) / sigma;
+            sum += g.line_p[k] * std::exp(-0.5 * d * d);
+        }
+        // average detector: the average spectrum; peak detector: up to the envelope peak
+        mw += p * sum * (average ? 1.0 : simbus_peak_factor(&g, rbw));
+    }
     return mw;
+}
+
+// One IQ sample (volts, as I + jQ) of the bus signals at time t, for an analyzer tuned to fc
+// with sample rate fs.
+void bus_sample(Sim* s, double t, double fc, double fs, double* i, double* q) {
+    for (const SimBusSignal& g : s->sig) {
+        if (!g.on) continue;
+        double off = g.fc - fc;
+        double half = g.mode == SIMBUS_MODE_PLAYBACK ? g.srate / 2 : 0.0;
+        if (std::fabs(off) - half > fs / 2) continue;
+        double a = std::sqrt(std::pow(10.0, g.level_dbm / 10.0) / 20.0);
+        double wi = 1.0, wq = 0.0;
+        if (g.mode == SIMBUS_MODE_PLAYBACK) {
+            if (!g.wave || !g.points) continue;
+            uint64_t idx = static_cast<uint64_t>(t * g.srate) % g.points;
+            wi = g.wave[2 * idx];
+            wq = g.wave[2 * idx + 1];
+        }
+        double ph = 2 * M_PI * off * t, c = std::cos(ph), sn = std::sin(ph);
+        *i += a * (wi * c - wq * sn);
+        *q += a * (wi * sn + wq * c);
+    }
 }
 
 }  // namespace
@@ -150,6 +204,7 @@ HTRA_API int Device_Open_WithClass(void** Device, DeviceClass_TypeDef, int Devic
     s->devnum = DeviceNum;
     load_config(s);
     fill_info(&s->info, DeviceNum);
+    s->bus = simbus_open();
     std::memset(BootInfo, 0, sizeof(*BootInfo));
     BootInfo->DeviceInfo = s->info;
     BootInfo->BusSpeed = BootProfile->PhysicalInterface == ETH ? 1000 : 5000;
@@ -165,6 +220,8 @@ HTRA_API int Device_Open(void** Device, int DeviceNum, const BootProfile_TypeDef
 HTRA_API int Device_Close(void** Device) {
     Sim* s = sim_of(Device);
     if (!s) return APIRETVAL_ERROR_ParamOutRange;
+    simbus_free_signals(s->sig);
+    simbus_close(s->bus);
     delete s;
     *Device = nullptr;
     return APIRETVAL_NoError;
@@ -330,6 +387,7 @@ HTRA_API int SWP_GetPartialSweep(void** Device, double Freq_Hz[], float PowerSpe
     Sim* s = sim_of(Device);
     if (!s || !s->swp_ready) return APIRETVAL_ERROR_ParamOutRange;
     int hop = s->hop;
+    if (hop == 0) simbus_read(s->bus, s->sig);  // what the generator emits now
     fill_hop(s, hop, Freq_Hz, PowerSpec_dBm);
     if (HopIndex) *HopIndex = hop;
     if (FrameIndex) *FrameIndex = s->frame;
@@ -345,6 +403,7 @@ HTRA_API int SWP_GetFullSweep(void** Device, double Freq_Hz[], float PowerSpec_d
     Sim* s = sim_of(Device);
     if (!s || !s->swp_ready) return APIRETVAL_ERROR_ParamOutRange;
     int n = s->trace.PartialsweepTracePoints;
+    simbus_read(s->bus, s->sig);
     for (int h = 0; h < s->trace.TotalHops; h++)
         fill_hop(s, h, Freq_Hz ? Freq_Hz + h * n : nullptr, PowerSpec_dBm ? PowerSpec_dBm + h * n : nullptr);
     fill_aux(s, MeasAuxInfo, PowerSpec_dBm, s->trace.FullsweepTracePoints);
@@ -431,6 +490,7 @@ HTRA_API int IQS_GetIQStream(void** Device, void** AlternIQStream, float* ScaleT
     double fs = s->stream.IQSampleRate;
     double noise_v = std::sqrt(std::pow(10.0, (s->noise_dbm_hz + 10 * std::log10(fs)) / 10.0) / 20.0 / 2.0);
     uint32_t n = s->stream.PacketSamples;
+    simbus_read(s->bus, s->sig);
     float max_p = -300.0f;
     uint32_t max_i = 0;
     for (uint32_t k = 0; k < n; k++) {
@@ -446,6 +506,7 @@ HTRA_API int IQS_GetIQStream(void** Device, void** AlternIQStream, float* ScaleT
                 q += a * std::sin(ph);
             }
         }
+        bus_sample(s, t, s->iqs.CenterFreq_Hz, fs, &i, &q);
         double ci = std::fmax(-full_scale, std::fmin(full_scale, std::round(i / scale)));
         double cq = std::fmax(-full_scale, std::fmin(full_scale, std::round(q / scale)));
         if (bpc == 2) {

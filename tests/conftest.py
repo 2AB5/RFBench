@@ -6,6 +6,8 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # Test runs must not write into the user's Documents/RF Bench/results.
 os.environ.setdefault("RFBENCH_RESULTS_DIR", tempfile.mkdtemp(prefix="rfbench-results-"))
+# Simulated HAROGIC instruments: a private virtual RF bus, not the one a running app uses.
+os.environ.setdefault("HAROGIC_SIM_BUS", os.path.join(tempfile.mkdtemp(prefix="rfbench-bus-"), "bus"))
 
 
 @pytest.fixture(autouse=True)

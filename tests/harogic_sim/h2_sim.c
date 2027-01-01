@@ -16,15 +16,20 @@
  * As on the hardware (see HAROGIC's ffm_reconfig example), frequency, level and stream settings
  * take effect at channel_start(); the RF output switch (tx_config_output) acts at once.
  *
+ * Whatever a channel emits is published on the virtual RF bus (sim_bus.h), where the simulated
+ * analyzer picks it up.
+ *
  * Besides the H2 API, the library exports h2sim_* functions that report what the simulated
  * RF connector carries, so tests can check the result of a call sequence.
  */
 
+#define _GNU_SOURCE /* POSIX: mmap, kill, ftruncate (virtual RF bus) */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "h2_api.h"
+#include "sim_bus.h"
 
 #define SIM_EXPORT __attribute__((visibility("default")))
 #define MAX_WAVEFORMS 64
@@ -65,7 +70,30 @@ typedef struct {
     uint64_t wave_bytes;
     double fmin, fmax, lmin, lmax, srate_max;
     uint8_t ext_ref, ref_out;
+    uint32_t wave_gen[MAX_WAVEFORMS];
+    SimBus* bus;
+    SimBusSlot* slot[MAXCHANNELS];
 } Sim;
+
+static uint32_t g_wave_gen = 0;
+
+/* Put what channel `i` emits on the virtual RF bus. */
+static void bus_publish(Sim* s, int i) {
+    if (!s->bus) return;
+    SimChannel* c = &s->ch[i];
+    if (!s->slot[i]) s->slot[i] = simbus_claim(s->bus, s->info.uid_l64 * MAXCHANNELS + (uint64_t)i);
+    int playback = c->run_has_stream && c->run_stream.mode == TX_PLAYBACK;
+    int wave_ok = playback && c->run_waveform >= 0 && c->run_waveform < s->nwaves;
+    int on = c->rfout && c->started && c->triggered && c->run_has_stream && c->run_stream.state &&
+             (!playback || wave_ok);
+    simbus_publish(s->slot[i], on, playback ? SIMBUS_MODE_PLAYBACK : SIMBUS_MODE_CW, c->run_fc, c->run_level,
+                   c->run_srate, wave_ok ? s->wave[c->run_waveform] : NULL,
+                   wave_ok ? s->wave_points[c->run_waveform] : 0, wave_ok ? s->wave_gen[c->run_waveform] : 0);
+}
+
+static void bus_publish_all(Sim* s) {
+    for (int i = 0; i < s->nch; i++) bus_publish(s, i);
+}
 
 static double env_d(const char* name, double dflt) {
     const char* v = getenv(name);
@@ -122,6 +150,7 @@ static int open_common(int dnum, uint16_t chs, void** device_o, channel ch_o[], 
         s->ch[i].fc = 1e9;
         s->ch[i].level = -30.0f;
     }
+    s->bus = simbus_open();
     *device_o = s;
     if (ch_o) {
         for (int i = 0; i < s->nch; i++) {
@@ -166,6 +195,8 @@ H2_API int device_open_eth(const eth_setting* settings, uint16_t chs, void** dev
 H2_API int device_close(void** device) {
     Sim* s = sim_of_device(device);
     if (!s) return H2_ERROR_BUS_OPEN_FAILED;
+    for (int i = 0; i < s->nch; i++) simbus_release(s->slot[i]);
+    simbus_close(s->bus);
     for (int i = 0; i < s->nwaves; i++) free(s->wave[i]);
     free(s);
     *device = NULL;
@@ -180,6 +211,7 @@ H2_API int device_preset(void** device) {
         s->ch[i].fc = 1e9;
         s->ch[i].level = -30.0f;
     }
+    bus_publish_all(s);
     return H2_NOERROR;
 }
 
@@ -235,16 +267,19 @@ H2_API int device_query_discription_retval(int retval, int8_t language, char* di
 /* ---- channel ------------------------------------------------------------------------------ */
 
 H2_API int channel_preset(const channel* ch) {
-    SimChannel* c = sim_ch(ch, NULL);
+    Sim* s = NULL;
+    SimChannel* c = sim_ch(ch, &s);
     if (!c) return H2_ERROR_BUS_DISCONNECT;
     memset(c, 0, sizeof(*c));
     c->fc = 1e9;
     c->level = -30.0f;
+    bus_publish(s, ch->num);
     return H2_NOERROR;
 }
 
 H2_API int channel_start(const channel* ch) {
-    SimChannel* c = sim_ch(ch, NULL);
+    Sim* s = NULL;
+    SimChannel* c = sim_ch(ch, &s);
     if (!c) return H2_ERROR_BUS_DISCONNECT;
     c->started = 1;
     c->triggered = 0;
@@ -254,6 +289,7 @@ H2_API int channel_start(const channel* ch) {
     c->run_has_stream = c->has_stream;
     c->run_waveform = c->stream.waveforms > 0 ? c->waveform_ids[0] : -1;
     c->run_srate = c->stream.waveforms > 0 ? c->srates[0] : 0.0;
+    bus_publish(s, ch->num);
     return H2_NOERROR;
 }
 
@@ -274,10 +310,12 @@ H2_API int channel_query_trigger(channel* ch, int16_t* strm_o, uint8_t* ch_actio
 }
 
 H2_API int channel_bus_trigger(const channel* ch, uint32_t stream_mask) {
-    SimChannel* c = sim_ch(ch, NULL);
+    Sim* s = NULL;
+    SimChannel* c = sim_ch(ch, &s);
     (void)stream_mask;
     if (!c) return H2_ERROR_BUS_DISCONNECT;
     if (c->started) c->triggered = 1;
+    bus_publish(s, ch->num);
     return H2_NOERROR;
 }
 
@@ -324,10 +362,12 @@ H2_API int channel_tx_query_capabilities(channel* ch, tx_channel_capabilities* c
 /* ---- TX ----------------------------------------------------------------------------------- */
 
 H2_API int tx_config_output(channel* ch, uint8_t state_rfout, uint8_t state_mod) {
-    SimChannel* c = sim_ch(ch, NULL);
+    Sim* s = NULL;
+    SimChannel* c = sim_ch(ch, &s);
     if (!c) return H2_ERROR_BUS_DISCONNECT;
     c->rfout = state_rfout ? 1 : 0;
     c->mod = state_mod ? 1 : 0;
+    bus_publish(s, ch->num);
     return H2_NOERROR;
 }
 
@@ -402,6 +442,7 @@ H2_API int tx_clear_waveform(void** device) {
     for (int i = 0; i < s->nwaves; i++) free(s->wave[i]);
     s->nwaves = 0;
     s->wave_bytes = 0;
+    bus_publish_all(s); /* a running playback has nothing left to play */
     return H2_NOERROR;
 }
 
@@ -416,6 +457,7 @@ H2_API int tx_download_waveform(void** device, int16_t iq[], uint32_t points, ui
     s->wave[s->nwaves] = copy;
     s->wave_points[s->nwaves] = points;
     s->wave_bytes += bytes;
+    s->wave_gen[s->nwaves] = ++g_wave_gen;
     if (waveform_o) *waveform_o = s->nwaves;
     s->nwaves++;
     return H2_NOERROR;

@@ -65,6 +65,33 @@ settings take effect at `channel_start()`. The simulator models this, so a drive
 forgets to restart the channel after a change fails the tests. `h2sim_output()` reports
 what the simulated RF connector carries.
 
+## Virtual RF bus
+
+The two simulators are connected by a virtual RF bus (`sim_bus.h`), like an ideal cable
+from every simulated generator to every simulated analyzer:
+
+- whatever a generator channel emits (CW or a looping waveform, at its frequency and
+  level) is published on the bus;
+- the analyzer adds every published signal to its input, in sweeps (CW as a tone, a
+  waveform as its spectrum) and in IQ (the waveform itself, at the right frequency offset);
+- in sweeps, the average detector shows a waveform's average spectrum. The peak detector
+  shows more, up to the envelope peak (average x peak-to-average ratio) once the RBW spans
+  the signal's 99 % bandwidth; a 10 % duty pulse reads its on-power with a wide RBW. This
+  is a simple model, not a full detector simulation;
+- the bus is a memory-mapped file, so it works within one process and across processes,
+  e.g. the app with the analyzer and `rfbench-server` with the generator;
+- a generator that closes releases its slot. A generator process that dies is ignored, so
+  it leaves no ghost signal. Up to 8 channels can transmit at once, and their signals add.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HAROGIC_SIM_BUS` | `/tmp/harogic-sim-bus-<uid>` | bus file; `off` disconnects the instruments |
+
+Set `HTRA_SIM_TONES=` (empty) to remove the analyzer's built-in test tones, so it sees only
+what the generators send. There is no simulated mixer: with the mixer mode the analyzer sees
+the IF and LO generators' own signals. The test suite uses a private bus file
+(`tests/conftest.py`).
+
 Both libraries also export `htrasim_struct_size()` / `h2sim_struct_size()` (the header's
 `sizeof`). The tests use these to compare HAROGIC's Python wrappers against the headers.
 

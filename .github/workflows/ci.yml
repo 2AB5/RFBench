@@ -93,5 +93,5 @@ jobs:
       - name: HAROGIC tests
         shell: bash
         run: |
-          python -m pytest -q -p no:cacheprovider --tb=short -rfs tests/test_harogic.py tests/test_harogic_sg.py | tee harogic.log
+          python -m pytest -q -p no:cacheprovider --tb=short -rfs tests/test_harogic.py tests/test_harogic_sg.py tests/test_harogic_bus.py | tee harogic.log
           ! grep -q "skipped" harogic.log || { echo "::error::HAROGIC simulator tests were skipped"; exit 1; }
